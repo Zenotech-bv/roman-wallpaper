@@ -66,6 +66,7 @@ namespace RomanWallpaper
                     int i = Array.IndexOf(Palette.Keys, entry.Colour ?? "Neutral");
                     facts += "  \u00B7  original " + entry.Width.ToString("N0") + " \u00D7 " + entry.Height.ToString("N0") + " px";
                     if (i >= 0) facts += "  \u00B7  " + Palette.Labels[i].Replace("&", "and");
+                    if (entry.Tone != null) facts += "  \u00B7  " + TonePalette.Label(entry.Tone).Replace("&", "and").ToLowerInvariant();
                 }
                 layout.Controls.Add(new Label { Text = facts, ForeColor = Dim, AutoSize = true, MaximumSize = new Size(w, 0), Margin = new Padding(0, S(2), 0, S(10)) });
 

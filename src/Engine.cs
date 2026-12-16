@@ -37,6 +37,9 @@ namespace RomanWallpaper
         public double Luma { get; set; }
         public double[] Colours { get; set; }   // share per Palette.Keys
         public string Colour { get; set; }       // dominant palette key
+        public double Saturation { get; set; }   // brightness-weighted colour strength of visible pixels, 0..1
+        public double Value { get; set; }        // brightness-weighted lightness of visible pixels, 0..1
+        public string Tone { get; set; }         // TonePalette.Keys
         public int Analysis { get; set; }         // version of the analysis that produced Colours/Thumb
         public bool Approved { get; set; }
         public string Reason { get; set; }
@@ -58,6 +61,7 @@ namespace RomanWallpaper
     {
         public int IntervalHours { get; set; }          // -1 = never, 0 = at sign-in only, else hours
         public List<string> Colours { get; set; }       // allowed dominant colours
+        public List<string> Tones { get; set; }         // allowed tones
         public List<string> Excluded { get; set; }      // URLs the user never wants
         public List<string> Recent { get; set; }
         public List<Shown> Current { get; set; }
@@ -67,6 +71,7 @@ namespace RomanWallpaper
         {
             IntervalHours = 6;
             Colours = new List<string>(Palette.Keys);
+            Tones = new List<string>(TonePalette.Keys);
             Excluded = new List<string>();
             Recent = new List<string>();
             Current = new List<Shown>();
@@ -119,6 +124,43 @@ namespace RomanWallpaper
             int best = 0;
             for (int i = 1; i < 5; i++) if (shares[i] > shares[best]) best = i;
             return Keys[best];
+        }
+    }
+
+    // How a picture's colours feel: soft and light, strong and vivid, or dark/greyish.
+    public static class TonePalette
+    {
+        public static readonly string[] Keys = { "Pastel", "Bright", "Deep" };
+        public static readonly string[] Labels = { "Pastel shades", "Bright colours", "Deep & muted" };
+        public static readonly Color[] Swatches = { Color.FromArgb(196, 182, 236), Color.FromArgb(255, 122, 30), Color.FromArgb(70, 58, 104) };
+
+        public static string Label(string key)
+        {
+            int i = Array.IndexOf(Keys, key);
+            return i < 0 ? key : Labels[i];
+        }
+
+        // Brightness-weighted saturation and lightness of the visible (non-black) pixels.
+        public static void Measure(Bitmap thumb, out double saturation, out double value)
+        {
+            double w = 0, s = 0, v = 0;
+            for (int y = 0; y < thumb.Height; y++)
+                for (int x = 0; x < thumb.Width; x++)
+                {
+                    Color c = thumb.GetPixel(x, y);
+                    double max = Math.Max(c.R, Math.Max(c.G, c.B)) / 255.0, min = Math.Min(c.R, Math.Min(c.G, c.B)) / 255.0;
+                    if (max < 0.15) continue;
+                    w += max; s += (max - min); v += max * max;   // (max-min) = saturation * max
+                }
+            saturation = w > 0 ? s / w : 0;
+            value = w > 0 ? v / w : 0;
+        }
+
+        public static string Classify(double saturation, double value)
+        {
+            if (saturation >= 0.40 && value >= 0.38) return "Bright";
+            if (saturation >= 0.20 && value >= 0.50) return "Pastel";
+            return "Deep";
         }
     }
 
@@ -300,6 +342,14 @@ namespace RomanWallpaper
                 string thumb = Path.Combine(Store.ThumbDir, Path.GetFileNameWithoutExtension(e.File) + ".jpg");
                 RenderTo(img, thumb, 320, 180, 0.5, 90, false);
                 e.Thumb = thumb;
+                // Tone is judged on that screen-shaped crop: it's what ends up on the desktop.
+                using (var tb = new Bitmap(thumb))
+                {
+                    double sat, val;
+                    TonePalette.Measure(tb, out sat, out val);
+                    e.Saturation = Math.Round(sat, 3); e.Value = Math.Round(val, 3);
+                    e.Tone = TonePalette.Classify(sat, val);
+                }
             }
         }
 
@@ -467,7 +517,7 @@ namespace RomanWallpaper
         const int MinShortSide = 1000;
         const double MinLuma = 8;
         const int CatalogMaxAgeDays = 3;
-        public const int AnalysisVersion = 2;
+        public const int AnalysisVersion = 4;
 
         static readonly string[] SeedPages = {
             "https://science.nasa.gov/mission/roman-space-telescope/first-images/",
@@ -680,7 +730,8 @@ namespace RomanWallpaper
 
         public static bool Allowed(Entry e, Settings s)
         {
-            return e.Approved && !s.Excluded.Contains(e.Url) && s.Colours.Contains(e.Colour ?? "Neutral");
+            return e.Approved && !s.Excluded.Contains(e.Url) && s.Colours.Contains(e.Colour ?? "Neutral")
+                && (s.Tones == null || s.Tones.Contains(e.Tone ?? "Deep"));
         }
 
         static double Fit(Entry e, MonitorInfo m)
@@ -705,7 +756,7 @@ namespace RomanWallpaper
             var catalog = EnsureCatalog(progress);
             var s = Store.LoadSettings();
             var pool = catalog.Where(e => Allowed(e, s) && System.IO.File.Exists(e.File)).ToList();
-            if (pool.Count == 0) throw new InvalidOperationException("No pictures match your colour choices. Tick more colours in the control panel.");
+            if (pool.Count == 0) throw new InvalidOperationException("No pictures match your colour and tone choices. Tick more of them in the control panel.");
             var monitors = Desktop.Monitors().OrderByDescending(m => (long)m.Width * m.Height).ToList();
             int avoid = Math.Max(0, Math.Min(s.Recent.Count, pool.Count - monitors.Count * 2));
             var recent = new HashSet<string>(s.Recent.Skip(s.Recent.Count - avoid));
@@ -741,7 +792,7 @@ namespace RomanWallpaper
                 Desktop.Set(mon.Id, dst);
                 s.Recent.Add(pick.Url);
                 shown.Add(new Shown { Monitor = i, MonitorId = mon.Id, Url = pick.Url, Title = pick.Title, Rendered = dst, Size = mon.Width + "x" + mon.Height });
-                Store.Log("Monitor " + i + " (" + mon.Width + "x" + mon.Height + "): " + pick.Title + "  [" + mode + ", from " + pick.Width + "x" + pick.Height + ", " + pick.Colour + "]");
+                Store.Log("Monitor " + i + " (" + mon.Width + "x" + mon.Height + "): " + pick.Title + "  [" + mode + ", from " + pick.Width + "x" + pick.Height + ", " + pick.Colour + ", " + pick.Tone + "]");
             }
             if (s.Recent.Count > 60) s.Recent = s.Recent.Skip(s.Recent.Count - 60).ToList();
             s.Current = shown;

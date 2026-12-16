@@ -110,6 +110,7 @@ namespace RomanWallpaper
         readonly ImageList thumbs;
         readonly FlowLayoutPanel nowPanel;
         readonly CheckBox[] colourBoxes = new CheckBox[Palette.Keys.Length];
+        readonly CheckBox[] toneBoxes = new CheckBox[TonePalette.Keys.Length];
         readonly ComboBox interval;
         readonly Button nextBtn, refreshBtn;
         readonly Label status, listHint;
@@ -127,14 +128,14 @@ namespace RomanWallpaper
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             Font = new Font("Segoe UI", 9.75F);
             BackColor = Bg; ForeColor = Fg;
-            ClientSize = new Size(S(1160), S(740));
+            ClientSize = new Size(S(1160), Math.Min(S(830), Screen.PrimaryScreen.WorkingArea.Height - S(40)));
             MinimumSize = new Size(S(860), S(600));
             StartPosition = FormStartPosition.CenterScreen;
 
             // ---- main area: picture list
             var main = new Panel { Dock = DockStyle.Fill, Padding = P(18, 12, 12, 8), BackColor = Bg };
             listHint = new Label { Dock = DockStyle.Top, Height = S(30), ForeColor = Dim, AutoEllipsis = true,
-                Text = "Untick any picture you never want to see. Dimmed pictures are hidden by your colour choices." };
+                Text = "Untick any picture you never want to see. Dimmed pictures are hidden by your colour or tone choices." };
             thumbs = new ImageList { ImageSize = ThumbSize, ColorDepth = ColorDepth.Depth24Bit };
             list = new ListView { Dock = DockStyle.Fill, View = View.LargeIcon, CheckBoxes = true, BackColor = Bg, ForeColor = Fg,
                 BorderStyle = BorderStyle.None, LargeImageList = thumbs, ShowItemToolTips = true, MultiSelect = false };
@@ -144,7 +145,7 @@ namespace RomanWallpaper
 
             // ---- sidebar
             int colW = S(272);
-            var side = new Panel { Dock = DockStyle.Left, Width = colW + S(52), BackColor = Side, Padding = P(20, 6, 8, 8) };
+            var side = new Panel { Dock = DockStyle.Left, Width = colW + S(66), BackColor = Side, Padding = P(20, 6, 8, 8) };
             var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
             side.Controls.Add(flow);
 
@@ -180,6 +181,17 @@ namespace RomanWallpaper
                 flow.Controls.Add(cb);
             }
             flow.Controls.Add(new Label { Text = "Each picture counts as its main colour.", ForeColor = Dim, AutoSize = true, MaximumSize = new Size(colW, 0), Margin = P(0, 6, 0, 0) });
+
+            flow.Controls.Add(Section("TONES TO SHOW"));
+            for (int i = 0; i < TonePalette.Keys.Length; i++)
+            {
+                var cb = new CheckBox { Text = TonePalette.Labels[i], Tag = TonePalette.Keys[i], AutoSize = true, UseMnemonic = false, ForeColor = Fg, Margin = P(0, 2, 0, 2),
+                    Image = Swatch(TonePalette.Swatches[i]), TextImageRelation = TextImageRelation.ImageBeforeText, ImageAlign = ContentAlignment.MiddleLeft };
+                cb.CheckedChanged += OnColourChanged;
+                toneBoxes[i] = cb;
+                flow.Controls.Add(cb);
+            }
+            flow.Controls.Add(new Label { Text = "A picture is shown only if both its colour and its tone are ticked.", ForeColor = Dim, AutoSize = true, MaximumSize = new Size(colW, 0), Margin = P(0, 6, 0, 0) });
 
             // ---- header + status
             var header = new Panel { Dock = DockStyle.Top, Height = S(68), BackColor = Color.FromArgb(9, 10, 16) };
@@ -237,6 +249,7 @@ namespace RomanWallpaper
             int idx = Array.IndexOf(IntervalValues, settings.IntervalHours);
             interval.SelectedIndex = idx < 0 ? 4 : idx;
             foreach (var cb in colourBoxes) cb.Checked = settings.Colours.Contains((string)cb.Tag);
+            foreach (var cb in toneBoxes) cb.Checked = settings.Tones == null || settings.Tones.Contains((string)cb.Tag);
             loading = false;
             catalog = Store.LoadCatalog();
             Populate();
@@ -283,7 +296,7 @@ namespace RomanWallpaper
                 thumbs.Images.Add(Letterbox(e.Thumb ?? e.File, false));
                 thumbs.Images.Add(Letterbox(e.Thumb ?? e.File, true));
                 var it = new ListViewItem(e.Title) { Tag = e, Checked = !settings.Excluded.Contains(e.Url),
-                    ToolTipText = e.Title + "\n" + e.Width + " x " + e.Height + " px\nMain colour: " + Palette.Label(e.Colour) };
+                    ToolTipText = e.Title + "\n" + e.Width + " x " + e.Height + " px\nMain colour: " + Palette.Label(e.Colour) + "\nTone: " + TonePalette.Label(e.Tone ?? "Deep") };
                 list.Items.Add(it);
             }
             Restyle();
@@ -295,6 +308,12 @@ namespace RomanWallpaper
                 int n = shown.Count(x => x.Colour == key);
                 colourBoxes[i].Text = Palette.Labels[i] + "  (" + n + ")";
             }
+            for (int i = 0; i < toneBoxes.Length; i++)
+            {
+                string key = TonePalette.Keys[i];
+                int n = shown.Count(x => (x.Tone ?? "Deep") == key);
+                toneBoxes[i].Text = TonePalette.Labels[i] + "  (" + n + ")";
+            }
         }
 
         void Restyle()
@@ -303,7 +322,7 @@ namespace RomanWallpaper
             {
                 var it = list.Items[i];
                 var e = (Entry)it.Tag;
-                bool colourOk = settings.Colours.Contains(e.Colour ?? "Neutral");
+                bool colourOk = settings.Colours.Contains(e.Colour ?? "Neutral") && (settings.Tones == null || settings.Tones.Contains(e.Tone ?? "Deep"));
                 bool on = colourOk && it.Checked;
                 it.ImageIndex = i * 2 + (on ? 0 : 1);
                 it.ForeColor = on ? Fg : Dim;
@@ -331,10 +350,11 @@ namespace RomanWallpaper
         {
             if (loading) return;
             settings.Colours = colourBoxes.Where(c => c.Checked).Select(c => (string)c.Tag).ToList();
+            settings.Tones = toneBoxes.Where(c => c.Checked).Select(c => (string)c.Tag).ToList();
             SaveSettings();
             Restyle();
             int n = catalog.Count(x => Engine.Allowed(x, settings));
-            SetStatus(n == 0 ? "No pictures match these colours. Tick at least one more." : Summary());
+            SetStatus(n == 0 ? "No pictures match these colours and tones. Tick at least one more." : Summary());
         }
 
         void OnIntervalChanged(object sender, EventArgs e)
@@ -354,7 +374,7 @@ namespace RomanWallpaper
         {
             // merge with what the background task may have written (recent/current)
             var latest = Store.LoadSettings();
-            latest.Colours = settings.Colours; latest.Excluded = settings.Excluded; latest.IntervalHours = settings.IntervalHours;
+            latest.Colours = settings.Colours; latest.Tones = settings.Tones; latest.Excluded = settings.Excluded; latest.IntervalHours = settings.IntervalHours;
             Store.SaveSettings(latest);
             settings = latest;
         }

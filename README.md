@@ -21,6 +21,7 @@ Uninstall from Settings → Apps. That removes all of the above. Cached images s
 - **Check NASA for new pictures**: re-reads NASA's Roman gallery (it also does this every 3 days by itself)
 - **Change pictures**: never / at sign-in only / every 1–24 h
 - **Colours to show**: each picture is classed by its main colour (blue, purple, red, orange/gold, green, white/grey)
+- **Tones to show**: each picture is also classed as *pastel shades* (light, soft colour), *bright colours* (strong, vivid colour) or *deep & muted* (dark or greyish), judged on the crop that goes on screen. A picture is shown only when both its colour and its tone are ticked
 - Untick any picture to never show it
 
 ## Command line
