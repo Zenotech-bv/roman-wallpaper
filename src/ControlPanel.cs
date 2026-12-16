@@ -134,12 +134,14 @@ namespace RomanWallpaper
 
             // ---- main area: picture list
             var main = new Panel { Dock = DockStyle.Fill, Padding = P(18, 12, 12, 8), BackColor = Bg };
-            listHint = new Label { Dock = DockStyle.Top, Height = S(30), ForeColor = Dim, AutoEllipsis = true,
-                Text = "Untick any picture you never want to see. Dimmed pictures are hidden by your colour or tone choices." };
+            listHint = new Label { Dock = DockStyle.Top, Height = S(50), ForeColor = Dim, AutoEllipsis = true,
+                Text = "Click a picture to put it on your main monitor, or right-click to choose the monitor.\n" +
+                       "Untick a picture to leave it out of the automatic changes. Dimmed pictures are hidden by your colour or tone choices." };
             thumbs = new ImageList { ImageSize = ThumbSize, ColorDepth = ColorDepth.Depth24Bit };
             list = new ListView { Dock = DockStyle.Fill, View = View.LargeIcon, CheckBoxes = true, BackColor = Bg, ForeColor = Fg,
                 BorderStyle = BorderStyle.None, LargeImageList = thumbs, ShowItemToolTips = true, MultiSelect = false };
             list.ItemChecked += OnItemChecked;
+            list.MouseClick += OnListClick;
             main.Controls.Add(list);
             main.Controls.Add(listHint);
 
@@ -368,6 +370,41 @@ namespace RomanWallpaper
             Restyle();
             SetStatus(Summary());
             refit.Stop(); refit.Start();
+        }
+
+        void OnListClick(object sender, MouseEventArgs m)
+        {
+            var hit = list.HitTest(m.Location);
+            if (hit.Item == null || hit.Location == ListViewHitTestLocations.StateImage) return;   // the tick box itself
+            var item = hit.Item;
+            var entry = (Entry)item.Tag;
+            if (m.Button == MouseButtons.Left) { ShowOn(entry, Engine.PrimaryMonitorNumber()); return; }
+            if (m.Button != MouseButtons.Right) return;
+
+            var menu = new ContextMenuStrip();
+            List<MonitorInfo> mons;
+            try { mons = Engine.NumberedMonitors(); } catch { mons = new List<MonitorInfo>(); }
+            int primary = Engine.PrimaryMonitorNumber();
+            for (int i = 0; i < mons.Count; i++)
+            {
+                int n = i + 1;
+                string text = "Show on monitor " + n + " (" + mons[i].Width + "×" + mons[i].Height + (n == primary ? ", main" : "") + ")";
+                menu.Items.Add(text, null, delegate { ShowOn(entry, n); });
+            }
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(item.Checked ? "Leave out of automatic changes" : "Include in automatic changes", null, delegate { item.Checked = !item.Checked; });
+            menu.Closed += delegate { BeginInvoke((Action)(() => menu.Dispose())); };
+            menu.Show(list, m.Location);
+        }
+
+        void ShowOn(Entry entry, int monitor)
+        {
+            Work("Putting " + entry.Title + " on monitor " + monitor + "...", p => Engine.Locked(() => Engine.ShowOn(entry.Url, monitor)), () =>
+            {
+                settings = Store.LoadSettings();
+                ShowNow();
+                SetStatus(entry.Title + " is on monitor " + monitor + ". " + Summary());
+            });
         }
 
         void OnColourChanged(object sender, EventArgs e)

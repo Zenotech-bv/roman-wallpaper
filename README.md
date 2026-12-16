@@ -22,7 +22,9 @@ Uninstall from Settings → Apps. That removes all of the above. Cached images s
 - **Change pictures**: never / at sign-in only / every 1–24 h
 - **Colours to show**: each picture is classed by its main colour (blue, purple, red, orange/gold, green, white/grey)
 - **Tones to show**: each picture is also classed as *pastel shades* (light, soft colour), *bright colours* (strong, vivid colour) or *deep & muted* (dark or greyish), judged on the crop that goes on screen. A picture is shown only when both its colour and its tone are ticked
-- Untick any picture to never show it
+- Click a picture to put it on your main monitor straight away; right-click it to choose the monitor
+- Changing colours, tones or ticks swaps any wallpaper that no longer matches
+- Untick any picture to leave it out of the automatic changes (also on the right-click menu)
 
 ## Command line
 `RomanWallpaper.exe /next` · `/refresh` (re-crawl, then apply) · `/about` (picture on the monitor under the pointer) · `/register-menu`. The app log is at `%LOCALAPPDATA%\RomanWallpaper\log.txt`.

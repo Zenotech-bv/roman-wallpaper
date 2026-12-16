@@ -749,6 +749,44 @@ namespace RomanWallpaper
             return fitRes < 0.9 ? 0 : 0.35;
         }
 
+        // Monitors in the order used for "Monitor 1, 2, ..." everywhere: biggest first.
+        public static List<MonitorInfo> NumberedMonitors()
+        {
+            return Desktop.Monitors().OrderByDescending(m => (long)m.Width * m.Height).ToList();
+        }
+
+        // Number of the Windows main (primary) display: the one whose top-left corner is the desktop origin.
+        public static int PrimaryMonitorNumber()
+        {
+            var mons = NumberedMonitors();
+            int i = mons.FindIndex(m => m.Bounds.Left == 0 && m.Bounds.Top == 0);
+            return i < 0 ? 1 : i + 1;
+        }
+
+        // Puts one chosen picture on one monitor, leaving the others as they are.
+        public static List<Shown> ShowOn(string url, int monitorNumber)
+        {
+            Store.Ensure();
+            var e = Store.LoadCatalog().FirstOrDefault(x => x.Url == url);
+            if (e == null || !System.IO.File.Exists(e.File)) throw new InvalidOperationException("That picture isn't downloaded. Press Check NASA for new pictures.");
+            var monitors = NumberedMonitors();
+            if (monitorNumber < 1 || monitorNumber > monitors.Count) throw new InvalidOperationException("Monitor " + monitorNumber + " isn't connected.");
+            var mon = monitors[monitorNumber - 1];
+            string dst = Path.Combine(Store.OutDir, "monitor" + monitorNumber + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".jpg");
+            string mode = Img.Render(e.File, dst, mon.Width, mon.Height);
+            if (mode == null) throw new InvalidOperationException(e.Title + " can't be cropped clear of its black edges for monitor " + monitorNumber + " (" + mon.Width + "x" + mon.Height + ").");
+            Desktop.Set(mon.Id, dst);
+            Store.Log("Monitor " + monitorNumber + " (" + mon.Width + "x" + mon.Height + "): " + e.Title + "  [chosen by hand, " + mode + "]");
+            var s = Store.LoadSettings();
+            var current = (s.Current ?? new List<Shown>())
+                .Where(c => c.MonitorId != null ? !string.Equals(c.MonitorId, mon.Id, StringComparison.OrdinalIgnoreCase) : c.Monitor != monitorNumber).ToList();
+            current.Add(new Shown { Monitor = monitorNumber, MonitorId = mon.Id, Url = e.Url, Title = e.Title, Rendered = dst, Size = mon.Width + "x" + mon.Height });
+            s.Current = current.OrderBy(c => c.Monitor).ToList();
+            s.Recent.Add(e.Url);
+            Store.SaveSettings(s);
+            return s.Current;
+        }
+
         // Picks a different suitable image for every monitor and applies it. Returns what is now shown.
         public static List<Shown> Apply(Action<string> progress) { return Apply(progress, false); }
 
@@ -761,7 +799,7 @@ namespace RomanWallpaper
             var s = Store.LoadSettings();
             var pool = catalog.Where(e => Allowed(e, s) && System.IO.File.Exists(e.File)).ToList();
             if (pool.Count == 0) throw new InvalidOperationException("No pictures match your colour and tone choices. Tick more of them in the control panel.");
-            var monitors = Desktop.Monitors().OrderByDescending(m => (long)m.Width * m.Height).ToList();
+            var monitors = NumberedMonitors();
             var keep = new Dictionary<string, Shown>(StringComparer.OrdinalIgnoreCase);
             if (onlyMisfits)
             {
