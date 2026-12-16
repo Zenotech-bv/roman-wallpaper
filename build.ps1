@@ -97,7 +97,7 @@ $stamped = Join-Path $build 'src'
 New-Item -ItemType Directory -Force $stamped | Out-Null
 $compileSrc = foreach ($f in $src) {
     $t = Join-Path $stamped (Split-Path $f -Leaf)
-    (Get-Content $f -Raw) -replace 'Version\("1\.0\.0\.0"\)', "Version(`"$asmVersion`")" | Set-Content $t -Encoding UTF8
+    (Get-Content $f -Raw -Encoding UTF8) -replace 'Version\("1\.0\.0\.0"\)', "Version(`"$asmVersion`")" | Set-Content $t -Encoding UTF8
     $t
 }
 $manifest = Join-Path $build 'app.manifest'
@@ -129,7 +129,7 @@ $shellOut = Join-Path $build 'shell'
 New-Item -ItemType Directory -Force $shellOut | Out-Null
 $dll = Join-Path $shellOut 'RomanWallpaperShell.dll'
 $shellSrc = Join-Path $root 'shell'
-cmd /c "`"$vsPath\VC\Auxiliary\Build\vcvars64.bat`" >nul && cd /d `"$shellOut`" && cl /nologo /O2 /W4 /EHsc /MT /DUNICODE /D_UNICODE /LD `"$shellSrc\RomanShell.cpp`" /link /DEF:`"$shellSrc\RomanShell.def`" /OUT:RomanWallpaperShell.dll ole32.lib shell32.lib shlwapi.lib" | Out-Null
+cmd /c "`"$vsPath\VC\Auxiliary\Build\vcvars64.bat`" >nul && cd /d `"$shellOut`" && cl /nologo /O2 /W4 /EHsc /MT /DUNICODE /D_UNICODE /LD `"$shellSrc\RomanShell.cpp`" /link /DEF:`"$shellSrc\RomanShell.def`" /OUT:RomanWallpaperShell.dll ole32.lib shell32.lib shlwapi.lib user32.lib" | Out-Null
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $dll)) { throw 'Shell DLL compile failed' }
 
 # signing certificate: self-signed, kept in the builder's personal store and reused across builds
@@ -259,12 +259,17 @@ Add-Row 'File' @('ShellCer', 'App', 'ROMANW~1.CER|RomanWallpaper.cer', [int](Get
 Add-Row 'Media' @(1, 4, $null, '#app.cab', $null, $null)
 
 # --- registry (HKCU): desktop right-click entry, full-quality wallpaper import, install marker
-$cmdKey = 'Software\Classes\DesktopBackground\Shell\RomanWallpaperNext'
+# Classic (Windows 10 / "Show more options") cascade; replaced by the packaged Windows 11 menu once that registers.
+$cmdKey = 'Software\Classes\DesktopBackground\Shell\RomanWallpaper'
 Add-Row 'Registry' @('RegInstalled', 1, 'Software\RomanWallpaper', 'Version', $Version, 'UserSettings')
-Add-Row 'Registry' @('RegMenu', 1, $cmdKey, $null, 'Next Roman wallpaper', 'UserSettings')
-Add-Row 'Registry' @('RegMenuVerb', 1, $cmdKey, 'MUIVerb', 'Next Roman wallpaper', 'UserSettings')
+Add-Row 'Registry' @('RegMenuVerb', 1, $cmdKey, 'MUIVerb', 'Roman Wallpaper', 'UserSettings')
 Add-Row 'Registry' @('RegMenuIcon', 1, $cmdKey, 'Icon', '"[#AppExe]",0', 'UserSettings')
-Add-Row 'Registry' @('RegMenuCmd', 1, "$cmdKey\command", $null, '"[#AppExe]" /next', 'UserSettings')
+Add-Row 'Registry' @('RegMenuSub', 1, $cmdKey, 'ExtendedSubCommandsKey', 'DesktopBackground\Shell\RomanWallpaper', 'UserSettings')
+$sub = @(@('1next', 'Next pictures', '/next'), @('2about', 'About this picture', '/about'), @('3panel', 'Open control panel', ''))
+foreach ($s in $sub) {
+    Add-Row 'Registry' @("RegSub$($s[0])", 1, "$cmdKey\shell\$($s[0])", 'MUIVerb', $s[1], 'UserSettings')
+    Add-Row 'Registry' @("RegSub$($s[0])Cmd", 1, "$cmdKey\shell\$($s[0])\command", $null, ('"[#AppExe]" ' + $s[2]).Trim(), 'UserSettings')
+}
 Add-Row 'Registry' @('RegJpegQuality', 1, 'Control Panel\Desktop', 'JPEGImportQuality', '#100', 'UserSettings')
 
 # --- Start menu shortcut (opens the control panel)

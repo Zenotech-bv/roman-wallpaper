@@ -40,6 +40,11 @@ namespace RomanWallpaper
                         Process.Start(Application.ExecutablePath, "/next");
                         ShellMenu.Register();
                         return 0;
+                    case "about":        // desktop menu: "About this picture"
+                        Application.EnableVisualStyles();
+                        Application.SetCompatibleTextRenderingDefault(false);
+                        Application.Run(new AboutForm(Desktop.MonitorUnderCursor()));
+                        return 0;
                     case "register-menu":
                         return ShellMenu.Register() ? 0 : 1;
                     case "uninstall":    // run by the uninstaller

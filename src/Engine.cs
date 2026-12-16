@@ -1,4 +1,4 @@
-// Roman Wallpaper - engine: finds, curates, renders and applies NASA Roman Space Telescope images per monitor.
+﻿// Roman Wallpaper - engine: finds, curates, renders and applies NASA Roman Space Telescope images per monitor.
 // Builds with the .NET Framework 4 compiler (C# 5).
 using System;
 using System.Collections.Generic;
@@ -40,11 +40,14 @@ namespace RomanWallpaper
         public int Analysis { get; set; }         // version of the analysis that produced Colours/Thumb
         public bool Approved { get; set; }
         public string Reason { get; set; }
+        public string Page { get; set; }          // NASA page the picture was found on
+        public string Description { get; set; }   // caption from that page, fetched on demand
     }
 
     public class Shown
     {
         public int Monitor { get; set; }
+        public string MonitorId { get; set; }
         public string Url { get; set; }
         public string Title { get; set; }
         public string Rendered { get; set; }
@@ -208,7 +211,8 @@ namespace RomanWallpaper
     [ComImport, Guid("C2CF3110-460E-4fc1-B9D0-8A1C0C9CC4BD")]
     public class DesktopWallpaperClass { }
 
-    public class MonitorInfo { public string Id; public int Width, Height; }
+    public class MonitorInfo { public string Id; public int Width, Height; public RECT Bounds; }
+    public class Candidate { public string Url, Title, Page; }
 
     public static class Desktop
     {
@@ -233,11 +237,24 @@ namespace RomanWallpaper
                 {
                     RECT r = dw.GetMonitorRECT(id);
                     int w = r.Right - r.Left, h = r.Bottom - r.Top;
-                    if (w > 0 && h > 0) list.Add(new MonitorInfo { Id = id, Width = w, Height = h });
+                    if (w > 0 && h > 0) list.Add(new MonitorInfo { Id = id, Width = w, Height = h, Bounds = r });
                 }
                 catch { /* attached but inactive */ }
             }
             return list;
+        }
+
+        [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+        [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+
+        // The monitor under the mouse pointer (where the desktop was right-clicked).
+        public static string MonitorUnderCursor()
+        {
+            POINT p;
+            if (!GetCursorPos(out p)) return null;
+            foreach (var m in Monitors())
+                if (p.X >= m.Bounds.Left && p.X < m.Bounds.Right && p.Y >= m.Bounds.Top && p.Y < m.Bounds.Bottom) return m.Id;
+            return null;
         }
 
         public static void Set(string monitorId, string path)
@@ -468,11 +485,11 @@ namespace RomanWallpaper
             return name.Trim();
         }
 
-        static List<KeyValuePair<string, string>> Crawl(Action<string> progress)
+        static List<Candidate> Crawl(Action<string> progress)
         {
             var queue = new Queue<string>(SeedPages);
             var seen = new HashSet<string>();
-            var found = new List<KeyValuePair<string, string>>();
+            var found = new List<Candidate>();
             var index = new Dictionary<string, int>();
             int pages = 0;
             var imgRx = new Regex(@"assets\.science\.nasa\.gov/(?:dynamicimage/assets|content/dam)/science/missions/rst/((?:releases/\d{4}/\d{2}/STScI-[A-Z0-9]+|science/[^""'?\s<>]+?)\.(?:jpe?g|png))", RegexOptions.IgnoreCase);
@@ -498,10 +515,10 @@ namespace RomanWallpaper
                     if (!index.TryGetValue(url, out at))
                     {
                         index[url] = found.Count;
-                        found.Add(new KeyValuePair<string, string>(url, main ? pageTitle : TitleFromUrl(url)));
+                        found.Add(new Candidate { Url = url, Title = main ? pageTitle : TitleFromUrl(url), Page = page });
                     }
                     else if (main && page.Contains("/asset/roman/"))
-                        found[at] = new KeyValuePair<string, string>(url, pageTitle);
+                        found[at] = new Candidate { Url = url, Title = pageTitle, Page = page };
                 }
                 foreach (Match m in linkRx.Matches(html))
                 {
@@ -562,18 +579,19 @@ namespace RomanWallpaper
             foreach (var kv in candidates)
             {
                 n++;
-                string url = kv.Key, plain = Uri.UnescapeDataString(url);
+                string url = kv.Url, plain = Uri.UnescapeDataString(url);
                 if (Blocklist.Any(b => plain.Contains(b))) continue;
                 if (!keys.Add(Key(url))) continue; // same picture published as .jpg + .png / in several folders
                 Entry e;
                 if (old.TryGetValue(url, out e) && e.File != null && System.IO.File.Exists(e.File) && e.Colours != null && e.Analysis == AnalysisVersion && e.Thumb != null && System.IO.File.Exists(e.Thumb))
                 {
-                    e.Title = kv.Value; catalog.Add(e); continue;
+                    if (e.Page != kv.Page) e.Description = null;
+                    e.Title = kv.Title; e.Page = kv.Page; catalog.Add(e); continue;
                 }
                 if (progress != null) progress("Fetching image " + n + " of " + candidates.Count + "...");
                 string file = Download(url);
                 if (file == null) continue;
-                e = new Entry { Url = url, Title = kv.Value, File = file, Analysis = AnalysisVersion };
+                e = new Entry { Url = url, Title = kv.Title, Page = kv.Page, File = file, Analysis = AnalysisVersion };
                 try { Img.Analyze(e); }
                 catch (Exception ex) { Store.Log("  unreadable: " + url + " (" + ex.Message + ")"); try { System.IO.File.Delete(file); } catch { } continue; }
                 catalog.Add(e);
@@ -593,11 +611,39 @@ namespace RomanWallpaper
             return catalog;
         }
 
+        static string Plain(string html)
+        {
+            string t = WebUtility.HtmlDecode(Regex.Replace(html, "<[^>]+>", ""));
+            return Regex.Replace(t, @"\s+", " ").Replace((char)0x2019, '\'').Replace((char)0x2018, '\'').Trim();
+        }
+
+        // NASA's caption for a picture: the longest paragraph on its page that opens like the page's description.
+        public static string Describe(Entry e)
+        {
+            if (!string.IsNullOrEmpty(e.Description) || string.IsNullOrEmpty(e.Page)) return e.Description;
+            string html = Fetch(e.Page);
+            if (html == null) return null;
+            var meta = Regex.Match(html, "<meta name=\"description\" content=\"([^\"]*)\"");
+            string best = meta.Success ? Plain(meta.Groups[1].Value) : "";
+            string lead = best.Length > 40 ? best.Substring(0, 40) : best;
+            foreach (Match m in Regex.Matches(html, "<p[^>]*>(.*?)</p>", RegexOptions.Singleline))
+            {
+                string text = Plain(m.Groups[1].Value);
+                if (lead.Length > 0 && text.StartsWith(lead) && text.Length > best.Length) best = text;
+            }
+            if (best.Length == 0) return null;
+            e.Description = best;
+            var cat = Store.LoadCatalog();
+            foreach (var x in cat) if (x.Url == e.Url) { x.Description = best; x.Page = e.Page; }
+            Store.SaveCatalog(cat);
+            return best;
+        }
+
         public static List<Entry> EnsureCatalog(Action<string> progress)
         {
             var cat = Store.LoadCatalog();
             var s = Store.LoadSettings();
-            bool stale = cat.Count == 0 || (DateTime.Now - s.LastCrawl).TotalDays > CatalogMaxAgeDays || cat.Any(e => e.Colours == null || e.Analysis != AnalysisVersion);
+            bool stale = cat.Count == 0 || (DateTime.Now - s.LastCrawl).TotalDays > CatalogMaxAgeDays || cat.Any(e => e.Colours == null || e.Analysis != AnalysisVersion || e.Page == null);
             return stale ? UpdateCatalog(progress) : cat;
         }
 
@@ -657,7 +703,7 @@ namespace RomanWallpaper
                 string mode = Img.Render(pick.File, dst, mon.Width, mon.Height);
                 Desktop.Set(mon.Id, dst);
                 s.Recent.Add(pick.Url);
-                shown.Add(new Shown { Monitor = i, Url = pick.Url, Title = pick.Title, Rendered = dst, Size = mon.Width + "x" + mon.Height });
+                shown.Add(new Shown { Monitor = i, MonitorId = mon.Id, Url = pick.Url, Title = pick.Title, Rendered = dst, Size = mon.Width + "x" + mon.Height });
                 Store.Log("Monitor " + i + " (" + mon.Width + "x" + mon.Height + "): " + pick.Title + "  [" + mode + ", from " + pick.Width + "x" + pick.Height + ", " + pick.Colour + "]");
             }
             if (s.Recent.Count > 60) s.Recent = s.Recent.Skip(s.Recent.Count - 60).ToList();

@@ -6,7 +6,9 @@ monitor's exact pixel size (never stretched), avoiding the black edges of the su
 ## Install
 Double-click `dist\RomanWallpaper-<version>.msi`. Per-user install, no admin rights needed. It sets up:
 - `%LOCALAPPDATA%\Programs\Roman Wallpaper\RomanWallpaper.exe` and a **Roman Wallpaper** Start-menu entry (the control panel)
-- **Next Roman wallpaper** on the desktop right-click menu. On Windows 11 it's a packaged menu handler
+- a **Roman Wallpaper** submenu on the desktop right-click menu: *Next pictures*, *About this picture*
+  (the picture on the monitor you right-clicked, with NASA's caption and a link to its page) and *Open control panel*.
+  On Windows 11 it's a packaged menu handler
   (`shell\`, a signed sparse package); the first install asks once (UAC) to trust the app's self-signed
   certificate. If that's declined, it falls back to *Show more options*; run `RomanWallpaper.exe /register-menu` to retry.
 - a scheduled task *Roman Wallpaper* (at sign-in, plus the interval chosen in the control panel; default 6 h)
@@ -22,7 +24,7 @@ Uninstall from Settings → Apps. That removes all of the above. Cached images s
 - Untick any picture to never show it
 
 ## Command line
-`RomanWallpaper.exe /next` · `/refresh` (re-crawl, then apply). The app log is at `%LOCALAPPDATA%\RomanWallpaper\log.txt`.
+`RomanWallpaper.exe /next` · `/refresh` (re-crawl, then apply) · `/about` (picture on the monitor under the pointer) · `/register-menu`. The app log is at `%LOCALAPPDATA%\RomanWallpaper\log.txt`.
 
 ## Build
 `powershell -ExecutionPolicy Bypass -File .\build.ps1 -Version 1.0.5`

@@ -15,7 +15,7 @@ namespace RomanWallpaper
     public static class ShellMenu
     {
         public const string PackageName = "RomanWallpaper.ShellMenu";
-        const string ClassicKey = @"Software\Classes\DesktopBackground\Shell\RomanWallpaperNext";
+        const string ClassicKey = @"Software\Classes\DesktopBackground\Shell\RomanWallpaper";
 
         static string Dir { get { return Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location); } }
 
