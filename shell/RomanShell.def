@@ -1,0 +1,4 @@
+LIBRARY RomanWallpaperShell
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow   PRIVATE
