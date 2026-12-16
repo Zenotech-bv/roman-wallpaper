@@ -298,7 +298,7 @@ namespace RomanWallpaper
                 }
                 // 16:9 list thumbnail, using the same border-free crop logic as the wallpaper
                 string thumb = Path.Combine(Store.ThumbDir, Path.GetFileNameWithoutExtension(e.File) + ".jpg");
-                RenderTo(img, thumb, 320, 180, 0.5, 90);
+                RenderTo(img, thumb, 320, 180, 0.5, 90, false);
                 e.Thumb = thumb;
             }
         }
@@ -311,7 +311,7 @@ namespace RomanWallpaper
 
         // Most interesting crop (brightness + structure, gently centred) that avoids pure-black mosaic padding;
         // zooms in when needed, never below minScale.
-        static Rectangle BestCrop(Image img, int cw, int ch, double minScale)
+        static Rectangle BestCrop(Image img, int cw, int ch, double minScale, out bool clean)
         {
             int tw = 480, th = Math.Max(1, (int)Math.Round(480.0 * img.Height / img.Width));
             double sx = (double)tw / img.Width, sy = (double)th / img.Height;
@@ -321,10 +321,35 @@ namespace RomanWallpaper
             using (var nb = Scaled(img, tw, th, InterpolationMode.NearestNeighbor))
                 for (int y = 0; y < th; y++) for (int x = 0; x < tw; x++)
                     { Color c = nb.GetPixel(x, y); rawPad[y, x] = c.R <= 2 && c.G <= 2 && c.B <= 2; }
+            // Mosaic padding is a solid black area joined to the picture's border; black sky between stars is
+            // scattered specks. Keep only 4-connected black regions that touch the border and are not tiny,
+            // or that are large anywhere.
+            var keepPad = new bool[th, tw];
+            var seen = new bool[th, tw];
+            var stack = new Stack<int>();
+            var region = new List<int>();
+            for (int y0 = 0; y0 < th; y0++) for (int x0 = 0; x0 < tw; x0++)
+            {
+                if (!rawPad[y0, x0] || seen[y0, x0]) continue;
+                region.Clear(); bool border = false;
+                seen[y0, x0] = true; stack.Push(y0 * tw + x0);
+                while (stack.Count > 0)
+                {
+                    int p = stack.Pop(), py = p / tw, px = p % tw;
+                    region.Add(p);
+                    if (px == 0 || py == 0 || px == tw - 1 || py == th - 1) border = true;
+                    if (px > 0 && rawPad[py, px - 1] && !seen[py, px - 1]) { seen[py, px - 1] = true; stack.Push(p - 1); }
+                    if (px < tw - 1 && rawPad[py, px + 1] && !seen[py, px + 1]) { seen[py, px + 1] = true; stack.Push(p + 1); }
+                    if (py > 0 && rawPad[py - 1, px] && !seen[py - 1, px]) { seen[py - 1, px] = true; stack.Push(p - tw); }
+                    if (py < th - 1 && rawPad[py + 1, px] && !seen[py + 1, px]) { seen[py + 1, px] = true; stack.Push(p + tw); }
+                }
+                if ((border && region.Count >= 30) || region.Count >= 400)
+                    foreach (int p in region) keepPad[p / tw, p % tw] = true;
+            }
             var pad = new bool[th, tw];
             for (int y = 0; y < th; y++) for (int x = 0; x < tw; x++)
             {
-                if (!rawPad[y, x]) continue;
+                if (!keepPad[y, x]) continue;
                 for (int dy = -3; dy <= 3; dy++) for (int dx = -3; dx <= 3; dx++)
                 {
                     int yy = y + dy, xx = x + dx;
@@ -342,6 +367,7 @@ namespace RomanWallpaper
                     P[y + 1, x + 1] = (pad[y, x] ? 1 : 0) + P[y, x + 1] + P[y + 1, x] - P[y, x];
                 }
             }
+            clean = true;
             Rectangle fallback = new Rectangle(0, 0, cw, ch); double fallbackPad = double.MaxValue;
             minScale = Math.Min(1.0, Math.Max(0.2, minScale));
             for (double scale = 1.0; scale >= minScale - 1e-9; scale -= 0.04)
@@ -365,16 +391,18 @@ namespace RomanWallpaper
                 if (best != double.MinValue) return r;
                 if (bestPad < fallbackPad) { fallbackPad = bestPad; fallback = r; }
             }
+            clean = false;
             return fallback;
         }
 
+        // Returns "fill" or "fit", or null when the picture cannot be shown on this monitor without mosaic padding.
         public static string Render(string src, string dst, int W, int H)
         {
-            using (var img = Image.FromFile(src)) return RenderTo(img, dst, W, H, 0.5, 97);
+            using (var img = Image.FromFile(src)) return RenderTo(img, dst, W, H, 0.5, 97, true);
         }
 
         // Draws img at exactly W x H without distortion: crop/zoom to fill, or (small images only) whole over a blurred backdrop.
-        static string RenderTo(Image img, string dst, int W, int H, double minKeep, long quality)
+        static string RenderTo(Image img, string dst, int W, int H, double minKeep, long quality, bool strict)
         {
             using (var bmp = new Bitmap(W, H, PixelFormat.Format24bppRgb))
             using (var g = Graphics.FromImage(bmp))
@@ -394,8 +422,11 @@ namespace RomanWallpaper
                 string mode;
                 if (keep >= minKeep || (cw >= 1.2 * W && ch >= 1.2 * H))
                 {
-                    double minScale = 0.9 * Math.Max((double)W / cw, (double)H / ch);
-                    Rectangle r = BestCrop(img, cw, ch, minScale);
+                    // zoom in as far as needed to lose the black mosaic edges, enlarging at most 1.33x
+                    double minScale = 0.75 * Math.Max((double)W / cw, (double)H / ch);
+                    bool clean;
+                    Rectangle r = BestCrop(img, cw, ch, minScale, out clean);
+                    if (!clean && strict) return null;
                     g.DrawImage(img, new Rectangle(0, 0, W, H), r.X, r.Y, r.Width, r.Height, GraphicsUnit.Pixel, ia);
                     mode = "fill";
                 }
@@ -687,7 +718,7 @@ namespace RomanWallpaper
             {
                 i++;
                 if (progress != null) progress("Preparing monitor " + i + " of " + monitors.Count + "...");
-                Entry pick = null; double best = 0;
+                var ranked = new List<KeyValuePair<double, Entry>>();
                 foreach (var e in pool)
                 {
                     if (used.Contains(e.Url)) continue;
@@ -695,12 +726,18 @@ namespace RomanWallpaper
                     if (f <= 0) continue;
                     if (recent.Contains(e.Url)) f *= 0.05;
                     f *= 0.6 + 0.8 * rand.NextDouble();
-                    if (f > best) { best = f; pick = e; }
+                    ranked.Add(new KeyValuePair<double, Entry>(f, e));
+                }
+                Entry pick = null; string mode = null;
+                string dst = Path.Combine(Store.OutDir, "monitor" + i + "-" + stamp + ".jpg");
+                foreach (var kv in ranked.OrderByDescending(k => k.Key))
+                {
+                    mode = Img.Render(kv.Value.File, dst, mon.Width, mon.Height);
+                    if (mode != null) { pick = kv.Value; break; }
+                    Store.Log("  " + kv.Value.Title + " can't be cropped clear of its black mosaic edges for " + mon.Width + "x" + mon.Height + "; trying another.");
                 }
                 if (pick == null) { Store.Log("No suitable picture for monitor " + i + " (" + mon.Width + "x" + mon.Height + ")."); continue; }
                 used.Add(pick.Url);
-                string dst = Path.Combine(Store.OutDir, "monitor" + i + "-" + stamp + ".jpg");
-                string mode = Img.Render(pick.File, dst, mon.Width, mon.Height);
                 Desktop.Set(mon.Id, dst);
                 s.Recent.Add(pick.Url);
                 shown.Add(new Shown { Monitor = i, MonitorId = mon.Id, Url = pick.Url, Title = pick.Title, Rendered = dst, Size = mon.Width + "x" + mon.Height });

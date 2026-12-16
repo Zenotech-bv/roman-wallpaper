@@ -45,6 +45,19 @@ namespace RomanWallpaper
                         Application.SetCompatibleTextRenderingDefault(false);
                         Application.Run(new AboutForm(Desktop.MonitorUnderCursor()));
                         return 0;
+                    case "check-renders": // developer check: render every picture for every monitor into rendered\check
+                    {
+                        string dir = Path.Combine(Store.OutDir, "check");
+                        Directory.CreateDirectory(dir);
+                        foreach (var e in Store.LoadCatalog().Where(x => x.Approved && File.Exists(x.File)))
+                            foreach (var m in Desktop.Monitors())
+                            {
+                                string dst = Path.Combine(dir, Path.GetFileNameWithoutExtension(e.File) + "-" + m.Width + "x" + m.Height + ".jpg");
+                                string mode = Img.Render(e.File, dst, m.Width, m.Height);
+                                Store.Log("check " + m.Width + "x" + m.Height + "  " + (mode ?? "REJECTED (mosaic edges)") + "  " + e.Title);
+                            }
+                        return 0;
+                    }
                     case "register-menu":
                         return ShellMenu.Register() ? 0 : 1;
                     case "uninstall":    // run by the uninstaller
