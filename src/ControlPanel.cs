@@ -114,7 +114,7 @@ namespace RomanWallpaper
         readonly ComboBox interval;
         readonly Button nextBtn, refreshBtn;
         readonly Label status, listHint;
-        readonly System.Windows.Forms.Timer watch;
+        readonly System.Windows.Forms.Timer watch, refit;
         DateTime settingsStamp;
         bool loading, busy;
 
@@ -223,7 +223,30 @@ namespace RomanWallpaper
                 }
                 catch (Exception ex) { Store.Log("Refresh of now-showing failed: " + ex.Message); }
             };
+            // After the filters change, swap any wallpaper that no longer fits them (once the clicking stops).
+            refit = new System.Windows.Forms.Timer { Interval = 1200 };
+            refit.Tick += delegate
+            {
+                refit.Stop();
+                if (busy) { refit.Start(); return; }
+                RefitWallpapers();
+            };
             Load += OnLoad;
+        }
+
+        void RefitWallpapers()
+        {
+            var current = settings.Current ?? new List<Shown>();
+            var byUrl = catalog.ToDictionary(x => x.Url, x => x);
+            bool misfit = current.Count == 0 || current.Any(c => { Entry e; return !byUrl.TryGetValue(c.Url, out e) || !Engine.Allowed(e, settings); });
+            if (!misfit || !catalog.Any(x => Engine.Allowed(x, settings))) return;
+            List<Shown> result = null;
+            Work("Replacing pictures that no longer match your choices...", p => { result = Engine.Locked(() => Engine.Apply(p, true)); }, () =>
+            {
+                settings = Store.LoadSettings();
+                ShowNow();
+                SetStatus((result == null ? "" : "Replaced pictures that no longer matched. ") + Summary());
+            });
         }
 
         Label Section(string text)
@@ -344,6 +367,7 @@ namespace RomanWallpaper
             SaveSettings();
             Restyle();
             SetStatus(Summary());
+            refit.Stop(); refit.Start();
         }
 
         void OnColourChanged(object sender, EventArgs e)
@@ -355,6 +379,7 @@ namespace RomanWallpaper
             Restyle();
             int n = catalog.Count(x => Engine.Allowed(x, settings));
             SetStatus(n == 0 ? "No pictures match these colours and tones. Tick at least one more." : Summary());
+            refit.Stop(); refit.Start();
         }
 
         void OnIntervalChanged(object sender, EventArgs e)

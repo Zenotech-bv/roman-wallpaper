@@ -750,17 +750,29 @@ namespace RomanWallpaper
         }
 
         // Picks a different suitable image for every monitor and applies it. Returns what is now shown.
-        public static List<Shown> Apply(Action<string> progress)
+        public static List<Shown> Apply(Action<string> progress) { return Apply(progress, false); }
+
+        // With onlyMisfits, monitors whose current picture still passes the filters keep it;
+        // only the others get a new one. Returns null when nothing needed changing.
+        public static List<Shown> Apply(Action<string> progress, bool onlyMisfits)
         {
             Store.Ensure();
-            var catalog = EnsureCatalog(progress);
+            var catalog = onlyMisfits ? Store.LoadCatalog() : EnsureCatalog(progress);
             var s = Store.LoadSettings();
             var pool = catalog.Where(e => Allowed(e, s) && System.IO.File.Exists(e.File)).ToList();
             if (pool.Count == 0) throw new InvalidOperationException("No pictures match your colour and tone choices. Tick more of them in the control panel.");
             var monitors = Desktop.Monitors().OrderByDescending(m => (long)m.Width * m.Height).ToList();
+            var keep = new Dictionary<string, Shown>(StringComparer.OrdinalIgnoreCase);
+            if (onlyMisfits)
+            {
+                var allowed = new HashSet<string>(pool.Select(e => e.Url));
+                foreach (var c in s.Current ?? new List<Shown>())
+                    if (c.MonitorId != null && allowed.Contains(c.Url) && System.IO.File.Exists(c.Rendered)) keep[c.MonitorId] = c;
+                if (monitors.All(m => keep.ContainsKey(m.Id))) return null;
+            }
             int avoid = Math.Max(0, Math.Min(s.Recent.Count, pool.Count - monitors.Count * 2));
             var recent = new HashSet<string>(s.Recent.Skip(s.Recent.Count - avoid));
-            var used = new HashSet<string>();
+            var used = new HashSet<string>(keep.Values.Select(k => k.Url));
             var rand = new Random();
             string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
             var shown = new List<Shown>();
@@ -768,6 +780,8 @@ namespace RomanWallpaper
             foreach (var mon in monitors)
             {
                 i++;
+                Shown kept;
+                if (keep.TryGetValue(mon.Id, out kept)) { kept.Monitor = i; shown.Add(kept); continue; }
                 if (progress != null) progress("Preparing monitor " + i + " of " + monitors.Count + "...");
                 var ranked = new List<KeyValuePair<double, Entry>>();
                 foreach (var e in pool)
