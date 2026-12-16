@@ -64,12 +64,45 @@ static bool IsDesktop(IShellItemArray* items)
     return desktop;
 }
 
-struct Item { const wchar_t* title; const wchar_t* args; };
-static const Item g_items[] = {
-    { L"Next pictures",       L"/next"  },
-    { L"About this picture",  L"/about" },
-    { L"Open control panel",  L""       },
+struct Item { const wchar_t* args; };
+static const Item g_items[] = { { L"/next" }, { L"/about" }, { L"" } };
+
+// Menu text per language, in the app's order (src\Strings.cs): en nl fr de es it pt pl ja zh.
+static const wchar_t* const g_codes[] = { L"en", L"nl", L"fr", L"de", L"es", L"it", L"pt", L"pl", L"ja", L"zh" };
+static const wchar_t* const g_titles[][3] = {
+    { L"Next pictures", L"About this picture", L"Open control panel" },
+    { L"Volgende afbeeldingen", L"Over deze afbeelding", L"Instellingen openen" },
+    { L"Images suivantes", L"À propos de cette image", L"Ouvrir les réglages" },
+    { L"Nächste Bilder", L"Über dieses Bild", L"Einstellungen öffnen" },
+    { L"Siguientes imágenes", L"Acerca de esta imagen", L"Abrir ajustes" },
+    { L"Immagini successive", L"Informazioni su questa immagine", L"Apri impostazioni" },
+    { L"Imagens seguintes", L"Sobre esta imagem", L"Abrir definições" },
+    { L"Następne obrazy", L"O tym obrazie", L"Otwórz ustawienia" },
+    { L"次の画像", L"この画像について", L"設定を開く" },
+    { L"下一组图片", L"关于此图片", L"打开设置" },
 };
+
+// The app's language choice (HKCU\Software\RomanWallpaper\Language), else the Windows display language.
+static int LanguageIndex()
+{
+    wchar_t code[16] = L""; DWORD size = sizeof(code);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\RomanWallpaper", L"Language", RRF_RT_REG_SZ, nullptr, code, &size) == ERROR_SUCCESS && code[0])
+        for (int i = 0; i < ARRAYSIZE(g_codes); i++) if (lstrcmpiW(code, g_codes[i]) == 0) return i;
+    LANGID id = GetUserDefaultUILanguage();
+    switch (PRIMARYLANGID(id))
+    {
+    case LANG_DUTCH: return 1;
+    case LANG_FRENCH: return 2;
+    case LANG_GERMAN: return 3;
+    case LANG_SPANISH: return 4;
+    case LANG_ITALIAN: return 5;
+    case LANG_PORTUGUESE: return 6;
+    case LANG_POLISH: return 7;
+    case LANG_JAPANESE: return 8;
+    case LANG_CHINESE: return (SUBLANGID(id) == SUBLANG_CHINESE_SIMPLIFIED || SUBLANGID(id) == SUBLANG_CHINESE_SINGAPORE) ? 9 : 0;
+    }
+    return 0;
+}
 
 template <class I> class ComObject : public I
 {
@@ -102,7 +135,7 @@ public:
 
     IFACEMETHODIMP GetTitle(IShellItemArray*, LPWSTR* name) override
     {
-        return SHStrDupW(m_index < 0 ? L"Roman Wallpaper" : g_items[m_index].title, name);
+        return SHStrDupW(m_index < 0 ? L"Roman Wallpaper" : g_titles[LanguageIndex()][m_index], name);
     }
     IFACEMETHODIMP GetIcon(IShellItemArray*, LPWSTR* icon) override
     {

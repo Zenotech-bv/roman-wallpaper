@@ -22,7 +22,7 @@ namespace RomanWallpaper
         {
             AutoScaleMode = AutoScaleMode.None;
             using (var g = CreateGraphics()) dpiScale = g.DpiX / 96f;
-            Text = "About this picture - Roman Wallpaper";
+            Text = L.T("About this picture") + " - Roman Wallpaper";
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             Font = new Font("Segoe UI", 10F);
             BackColor = Bg; ForeColor = Fg;
@@ -45,8 +45,8 @@ namespace RomanWallpaper
 
             if (shown == null)
             {
-                layout.Controls.Add(new Label { Text = "Roman Wallpaper hasn't set a picture yet. Choose \"Next pictures\" first.", AutoSize = true, MaximumSize = new Size(w, 0), Margin = new Padding(0, 0, 0, S(14)) });
-                layout.Controls.Add(MakeButton("Open control panel", true, () => { Process.Start(Application.ExecutablePath); Close(); }));
+                layout.Controls.Add(new Label { Text = L.T("Roman Wallpaper hasn't set a picture yet. Choose \"Next pictures\" first."), AutoSize = true, MaximumSize = new Size(w, 0), Margin = new Padding(0, 0, 0, S(14)) });
+                layout.Controls.Add(MakeButton(L.T("Open control panel"), true, () => { Process.Start(Application.ExecutablePath); Close(); }));
             }
             else
             {
@@ -60,25 +60,25 @@ namespace RomanWallpaper
                 layout.Controls.Add(pb);
 
                 layout.Controls.Add(new Label { Text = shown.Title, Font = new Font("Segoe UI Semibold", 15F), AutoSize = true, MaximumSize = new Size(w, 0), Margin = new Padding(0, S(12), 0, 0) });
-                string facts = "Monitor " + shown.Monitor + " (" + shown.Size + ")";
+                string facts = L.F("Monitor {0}", shown.Monitor) + " (" + (shown.Size ?? "").Replace("x", "\u00D7") + ")";
+                if (settings.Span && current.Count > 1 && current.All(c => c.Url == shown.Url)) facts += "  \u00B7  " + L.T("spans all monitors");
                 if (entry != null)
                 {
-                    int i = Array.IndexOf(Palette.Keys, entry.Colour ?? "Neutral");
-                    facts += "  \u00B7  original " + entry.Width.ToString("N0") + " \u00D7 " + entry.Height.ToString("N0") + " px";
-                    if (i >= 0) facts += "  \u00B7  " + Palette.Labels[i].Replace("&", "and");
-                    if (entry.Tone != null) facts += "  \u00B7  " + TonePalette.Label(entry.Tone).Replace("&", "and").ToLowerInvariant();
+                    facts += "  \u00B7  " + L.F("original {0} \u00D7 {1} px", entry.Width.ToString("N0", L.Culture), entry.Height.ToString("N0", L.Culture));
+                    facts += "  \u00B7  " + L.T(Palette.Label(entry.Colour ?? "Neutral"));
+                    if (entry.Tone != null) facts += "  \u00B7  " + L.T(TonePalette.Label(entry.Tone));
                 }
-                layout.Controls.Add(new Label { Text = facts, ForeColor = Dim, AutoSize = true, MaximumSize = new Size(w, 0), Margin = new Padding(0, S(2), 0, S(10)) });
+                layout.Controls.Add(new Label { Text = facts, UseMnemonic = false, ForeColor = Dim, AutoSize = true, MaximumSize = new Size(w, 0), Margin = new Padding(0, S(2), 0, S(10)) });
 
-                caption = new Label { Text = entry == null ? "" : (entry.Description ?? "Getting NASA's description..."), AutoSize = true,
+                caption = new Label { Text = entry == null ? "" : (entry.Description ?? L.T("Getting NASA's description...")), AutoSize = true,
                     MaximumSize = new Size(w, 0), Margin = new Padding(0, 0, 0, S(14)), UseMnemonic = false };
                 layout.Controls.Add(caption);
 
                 var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, AutoSize = true, Margin = new Padding(0) };
-                if (entry != null && entry.Page != null) buttons.Controls.Add(MakeButton("Read more at NASA", true, () => Open(entry.Page)));
-                if (entry != null) buttons.Controls.Add(MakeButton("Open full image", false, () => Open(File.Exists(entry.File) ? entry.File : entry.Url)));
-                buttons.Controls.Add(MakeButton("Open control panel", false, () => { Process.Start(Application.ExecutablePath); Close(); }));
-                buttons.Controls.Add(MakeButton("Close", false, Close));
+                if (entry != null && entry.Page != null) buttons.Controls.Add(MakeButton(L.T("Read more at NASA"), true, () => Open(entry.Page)));
+                if (entry != null) buttons.Controls.Add(MakeButton(L.T("Open full image"), false, () => Open(File.Exists(entry.File) ? entry.File : entry.Url)));
+                buttons.Controls.Add(MakeButton(L.T("Open control panel"), false, () => { Process.Start(Application.ExecutablePath); Close(); }));
+                buttons.Controls.Add(MakeButton(L.T("Close"), false, Close));
                 layout.Controls.Add(buttons);
 
                 if (entry != null && entry.Description == null)
@@ -87,7 +87,7 @@ namespace RomanWallpaper
                     {
                         string text = null;
                         try { text = Engine.Describe(entry); } catch (Exception ex) { Store.Log("Describe failed: " + ex.Message); }
-                        try { BeginInvoke((Action)(() => caption.Text = text ?? "NASA's description couldn't be loaded. Use \"Read more at NASA\" to see the page.")); } catch { }
+                        try { BeginInvoke((Action)(() => caption.Text = text ?? L.T("NASA's description couldn't be loaded. Use \"Read more at NASA\" to see the page."))); } catch { }
                     }) { IsBackground = true };
                     Load += delegate { t.Start(); };
                 }
@@ -105,7 +105,7 @@ namespace RomanWallpaper
 
         Button MakeButton(string text, bool primary, Action click)
         {
-            var b = new Button { Text = text, AutoSize = true, Height = S(34), Padding = new Padding(S(10), 0, S(10), 0), FlatStyle = FlatStyle.Flat,
+            var b = new Button { Text = text, UseMnemonic = false, AutoSize = true, Height = S(34), Padding = new Padding(S(10), 0, S(10), 0), FlatStyle = FlatStyle.Flat,
                 BackColor = primary ? Accent : Bg, ForeColor = primary ? Color.White : Fg, Margin = new Padding(0, 0, S(8), 0), Cursor = Cursors.Hand };
             b.FlatAppearance.BorderSize = primary ? 0 : 1;
             b.FlatAppearance.BorderColor = Line;

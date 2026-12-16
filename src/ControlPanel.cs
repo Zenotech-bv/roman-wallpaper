@@ -24,6 +24,7 @@ namespace RomanWallpaper
         {
             Desktop.MakeDpiAware();
             Store.Ensure();
+            try { L.Init(Store.LoadSettings().Language); } catch { L.Init(null); }
             string cmd = args.Length > 0 ? args[0].ToLowerInvariant().TrimStart('/', '-') : "";
             try
             {
@@ -38,6 +39,7 @@ namespace RomanWallpaper
                     case "install-task": // run by the installer
                         Schedule.Apply(Store.LoadSettings().IntervalHours);
                         Process.Start(Application.ExecutablePath, "/next");
+                        L.Publish(Store.LoadSettings().Language);
                         ShellMenu.Register();
                         return 0;
                     case "about":        // desktop menu: "About this picture"
@@ -88,6 +90,7 @@ namespace RomanWallpaper
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.Run(new MainForm());
             }
+            if (MainForm.RestartRequested) Process.Start(Application.ExecutablePath);   // after the single-instance lock is gone
             return 0;
         }
     }
@@ -99,6 +102,7 @@ namespace RomanWallpaper
             Dim = Color.FromArgb(128, 134, 155), Accent = Color.FromArgb(98, 128, 255), Line = Color.FromArgb(48, 53, 72);
         static readonly int[] IntervalValues = { -1, 0, 1, 3, 6, 12, 24 };
         static readonly string[] IntervalNames = { "Never (manual only)", "At sign-in only", "Every hour", "Every 3 hours", "Every 6 hours", "Every 12 hours", "Every 24 hours" };
+        public static bool RestartRequested;
         static Size ThumbSize = new Size(192, 108);
         readonly float dpiScale = 1f;
         int S(int v) { return (int)Math.Round(v * dpiScale); }
@@ -111,7 +115,8 @@ namespace RomanWallpaper
         readonly FlowLayoutPanel nowPanel;
         readonly CheckBox[] colourBoxes = new CheckBox[Palette.Keys.Length];
         readonly CheckBox[] toneBoxes = new CheckBox[TonePalette.Keys.Length];
-        readonly ComboBox interval;
+        readonly ComboBox interval, language;
+        readonly CheckBox spanBox;
         readonly Button nextBtn, refreshBtn;
         readonly Label status, listHint;
         readonly System.Windows.Forms.Timer watch, refit;
@@ -135,13 +140,14 @@ namespace RomanWallpaper
             // ---- main area: picture list
             var main = new Panel { Dock = DockStyle.Fill, Padding = P(18, 12, 12, 8), BackColor = Bg };
             listHint = new Label { Dock = DockStyle.Top, Height = S(50), ForeColor = Dim, AutoEllipsis = true,
-                Text = "Click a picture to put it on your main monitor, or right-click to choose the monitor.\n" +
-                       "Untick a picture to leave it out of the automatic changes. Dimmed pictures are hidden by your colour or tone choices." };
+                Text = L.T("Click a picture to add it to or take it out of rotation; a blue border means it's in.") + "\n" +
+                       L.T("Right-click a picture to show it now. Dimmed pictures are hidden by your colour or tone choices.") };
             thumbs = new ImageList { ImageSize = ThumbSize, ColorDepth = ColorDepth.Depth24Bit };
-            list = new ListView { Dock = DockStyle.Fill, View = View.LargeIcon, CheckBoxes = true, BackColor = Bg, ForeColor = Fg,
+            list = new ListView { Dock = DockStyle.Fill, View = View.LargeIcon, BackColor = Bg, ForeColor = Fg,
                 BorderStyle = BorderStyle.None, LargeImageList = thumbs, ShowItemToolTips = true, MultiSelect = false };
-            list.ItemChecked += OnItemChecked;
-            list.MouseClick += OnListClick;
+            list.MouseDown += OnListClick;   // MouseClick is skipped on a repeat click of the same item
+            // the border is the only state shown: never paint the system selection highlight
+            list.ItemSelectionChanged += (s, e) => { if (e.IsSelected) e.Item.Selected = false; };
             main.Controls.Add(list);
             main.Controls.Add(listHint);
 
@@ -151,54 +157,64 @@ namespace RomanWallpaper
             var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
             side.Controls.Add(flow);
 
-            flow.Controls.Add(Section("NOW SHOWING"));
+            flow.Controls.Add(Section("Now showing"));
             nowPanel = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, MaximumSize = new Size(colW + S(12), 0), Margin = new Padding(0) };
             flow.Controls.Add(nowPanel);
 
-            nextBtn = new Button { Text = "Next pictures", Width = colW, Height = S(40), FlatStyle = FlatStyle.Flat, BackColor = Accent, ForeColor = Color.White,
+            nextBtn = new Button { Text = L.T("Next pictures"), Width = colW, Height = S(40), FlatStyle = FlatStyle.Flat, BackColor = Accent, ForeColor = Color.White,
                 Font = new Font("Segoe UI Semibold", 10F), Cursor = Cursors.Hand, Margin = P(0, 8, 0, 6) };
             nextBtn.FlatAppearance.BorderSize = 0;
             nextBtn.Click += delegate { Next(); };
             flow.Controls.Add(nextBtn);
 
-            refreshBtn = new Button { Text = "Check NASA for new pictures", Width = colW, Height = S(36), FlatStyle = FlatStyle.Flat, BackColor = Side, ForeColor = Fg,
+            refreshBtn = new Button { Text = L.T("Check NASA for new pictures"), Width = colW, Height = S(40), FlatStyle = FlatStyle.Flat, BackColor = Side, ForeColor = Fg,
                 Cursor = Cursors.Hand, Margin = P(0, 0, 0, 4) };
             refreshBtn.FlatAppearance.BorderColor = Line;
             refreshBtn.Click += delegate { RefreshCatalog(); };
             flow.Controls.Add(refreshBtn);
 
-            flow.Controls.Add(Section("CHANGE PICTURES"));
+            flow.Controls.Add(Section("Change pictures"));
             interval = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = colW, FlatStyle = FlatStyle.Flat, BackColor = Bg, ForeColor = Fg, Margin = P(0, 0, 0, 4) };
-            interval.Items.AddRange(IntervalNames);
+            interval.Items.AddRange(IntervalNames.Select(L.T).ToArray());
             interval.SelectedIndexChanged += OnIntervalChanged;
             flow.Controls.Add(interval);
+            spanBox = new CheckBox { Text = L.T("Span one picture across all monitors"), AutoSize = true, MaximumSize = new Size(colW, 0), UseMnemonic = false, ForeColor = Fg, Margin = P(0, 6, 0, 2) };
+            spanBox.CheckedChanged += OnSpanChanged;
+            flow.Controls.Add(spanBox);
 
-            flow.Controls.Add(Section("COLOURS TO SHOW"));
+            flow.Controls.Add(Section("Colours to show"));
             for (int i = 0; i < Palette.Keys.Length; i++)
             {
-                var cb = new CheckBox { Text = Palette.Labels[i], Tag = Palette.Keys[i], AutoSize = true, UseMnemonic = false, ForeColor = Fg, Margin = P(0, 2, 0, 2),
+                var cb = new CheckBox { Text = L.T(Palette.Labels[i]), Tag = Palette.Keys[i], AutoSize = true, UseMnemonic = false, ForeColor = Fg, Margin = P(0, 2, 0, 2),
                     Image = Swatch(Palette.Swatches[i]), TextImageRelation = TextImageRelation.ImageBeforeText, ImageAlign = ContentAlignment.MiddleLeft };
                 cb.CheckedChanged += OnColourChanged;
                 colourBoxes[i] = cb;
                 flow.Controls.Add(cb);
             }
-            flow.Controls.Add(new Label { Text = "Each picture counts as its main colour.", ForeColor = Dim, AutoSize = true, MaximumSize = new Size(colW, 0), Margin = P(0, 6, 0, 0) });
+            flow.Controls.Add(new Label { Text = L.T("Each picture counts as its main colour."), ForeColor = Dim, AutoSize = true, MaximumSize = new Size(colW, 0), Margin = P(0, 6, 0, 0) });
 
-            flow.Controls.Add(Section("TONES TO SHOW"));
+            flow.Controls.Add(Section("Tones to show"));
             for (int i = 0; i < TonePalette.Keys.Length; i++)
             {
-                var cb = new CheckBox { Text = TonePalette.Labels[i], Tag = TonePalette.Keys[i], AutoSize = true, UseMnemonic = false, ForeColor = Fg, Margin = P(0, 2, 0, 2),
+                var cb = new CheckBox { Text = L.T(TonePalette.Labels[i]), Tag = TonePalette.Keys[i], AutoSize = true, UseMnemonic = false, ForeColor = Fg, Margin = P(0, 2, 0, 2),
                     Image = Swatch(TonePalette.Swatches[i]), TextImageRelation = TextImageRelation.ImageBeforeText, ImageAlign = ContentAlignment.MiddleLeft };
                 cb.CheckedChanged += OnColourChanged;
                 toneBoxes[i] = cb;
                 flow.Controls.Add(cb);
             }
-            flow.Controls.Add(new Label { Text = "A picture is shown only if both its colour and its tone are ticked.", ForeColor = Dim, AutoSize = true, MaximumSize = new Size(colW, 0), Margin = P(0, 6, 0, 0) });
+            flow.Controls.Add(new Label { Text = L.T("A picture is shown only if both its colour and its tone are ticked."), ForeColor = Dim, AutoSize = true, MaximumSize = new Size(colW, 0), Margin = P(0, 6, 0, 0) });
+
+            flow.Controls.Add(Section("Language"));
+            language = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = colW, FlatStyle = FlatStyle.Flat, BackColor = Bg, ForeColor = Fg, Margin = P(0, 0, 0, 8) };
+            language.Items.Add(L.F("Same as Windows ({0})", L.NameOf(L.SystemCode())));
+            language.Items.AddRange(L.Names);
+            language.SelectedIndexChanged += OnLanguageChanged;
+            flow.Controls.Add(language);
 
             // ---- header + status
             var header = new Panel { Dock = DockStyle.Top, Height = S(68), BackColor = Color.FromArgb(9, 10, 16) };
             var title = new Label { Text = "Roman Wallpaper", Font = new Font("Segoe UI Semibold", 15F), ForeColor = Fg, AutoSize = true, Location = new Point(S(18), S(6)) };
-            var sub = new Label { Text = "Pictures from NASA's Nancy Grace Roman Space Telescope, fitted to each of your monitors",
+            var sub = new Label { Text = L.T("Pictures from NASA's Nancy Grace Roman Space Telescope, fitted to each of your monitors"),
                 ForeColor = Dim, AutoSize = true, Location = new Point(S(20), S(42)) };
             header.Controls.Add(title);
             header.Controls.Add(sub);
@@ -243,17 +259,17 @@ namespace RomanWallpaper
             bool misfit = current.Count == 0 || current.Any(c => { Entry e; return !byUrl.TryGetValue(c.Url, out e) || !Engine.Allowed(e, settings); });
             if (!misfit || !catalog.Any(x => Engine.Allowed(x, settings))) return;
             List<Shown> result = null;
-            Work("Replacing pictures that no longer match your choices...", p => { result = Engine.Locked(() => Engine.Apply(p, true)); }, () =>
+            Work(L.T("Replacing pictures that no longer match your choices..."), p => { result = Engine.Locked(() => Engine.Apply(p, true)); }, () =>
             {
                 settings = Store.LoadSettings();
                 ShowNow();
-                SetStatus((result == null ? "" : "Replaced pictures that no longer matched. ") + Summary());
+                SetStatus((result == null ? "" : L.T("Replaced pictures that no longer matched.") + " ") + Summary());
             });
         }
 
         Label Section(string text)
         {
-            return new Label { Text = text, ForeColor = Dim, AutoSize = true, Font = new Font("Segoe UI Semibold", 8.5F), Margin = P(0, 14, 0, 6) };
+            return new Label { Text = L.T(text).ToUpper(L.Culture), UseMnemonic = false, ForeColor = Dim, AutoSize = true, Font = new Font("Segoe UI Semibold", 8.5F), Margin = P(0, 14, 0, 6) };
         }
 
         Bitmap Swatch(Color c)
@@ -275,6 +291,10 @@ namespace RomanWallpaper
             interval.SelectedIndex = idx < 0 ? 4 : idx;
             foreach (var cb in colourBoxes) cb.Checked = settings.Colours.Contains((string)cb.Tag);
             foreach (var cb in toneBoxes) cb.Checked = settings.Tones == null || settings.Tones.Contains((string)cb.Tag);
+            spanBox.Checked = settings.Span;
+            spanBox.Enabled = Desktop.Monitors().Count > 1;
+            int li = Array.IndexOf(L.Codes, settings.Language ?? "");
+            language.SelectedIndex = li < 0 ? 0 : li + 1;
             loading = false;
             catalog = Store.LoadCatalog();
             Populate();
@@ -282,31 +302,42 @@ namespace RomanWallpaper
             settingsStamp = File.Exists(Store.SettingsFile) ? File.GetLastWriteTime(Store.SettingsFile) : DateTime.MinValue;
             watch.Start();
             if (catalog.Count == 0 || catalog.Any(x => x.Colours == null || x.Analysis != Engine.AnalysisVersion)) RefreshCatalog();
-            else SetStatus("Ready. " + Summary());
+            else SetStatus(L.T("Ready.") + " " + Summary());
         }
 
         // ---------------------------------------------------------------- list
-        static Bitmap Letterbox(string path, bool dimmed)
+        // A list thumbnail: blue border = in rotation, none = taken out; dimmed = hidden by the colour/tone filters.
+        Bitmap Letterbox(Image img, bool dimmed, bool included)
         {
             var b = new Bitmap(ThumbSize.Width, ThumbSize.Height, PixelFormat.Format24bppRgb);
             using (var g = Graphics.FromImage(b))
             {
-                g.Clear(Color.Black);
+                g.Clear(Bg);
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                try
+                int pad = S(5);
+                var area = new Rectangle(pad, pad, b.Width - 2 * pad, b.Height - 2 * pad);
+                if (img != null)
                 {
-                    using (var fs = File.OpenRead(path))
-                    using (var img = Image.FromStream(fs))
-                    {
-                        double s = Math.Min((double)b.Width / img.Width, (double)b.Height / img.Height);
-                        int w = (int)(img.Width * s), h = (int)(img.Height * s);
-                        g.DrawImage(img, (b.Width - w) / 2, (b.Height - h) / 2, w, h);
-                    }
+                    double s = Math.Min((double)area.Width / img.Width, (double)area.Height / img.Height);
+                    int w = (int)(img.Width * s), h = (int)(img.Height * s);
+                    area = new Rectangle(area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h);
+                    g.DrawImage(img, area);
                 }
-                catch { }
-                if (dimmed) using (var shade = new SolidBrush(Color.FromArgb(185, 14, 16, 24))) g.FillRectangle(shade, 0, 0, b.Width, b.Height);
+                if (dimmed) using (var shade = new SolidBrush(Color.FromArgb(185, 14, 16, 24))) g.FillRectangle(shade, area);
+                if (included)
+                {
+                    int bw = S(3);
+                    using (var pen = new Pen(dimmed ? Color.FromArgb(60, 74, 140) : Accent, bw) { Alignment = PenAlignment.Inset })
+                        g.DrawRectangle(pen, area.X - bw, area.Y - bw, area.Width + 2 * bw - 1, area.Height + 2 * bw - 1);
+                }
             }
             return b;
+        }
+
+        static Image LoadThumb(string path)
+        {
+            try { using (var fs = File.OpenRead(path)) using (var img = Image.FromStream(fs)) return new Bitmap(img); }
+            catch { return null; }
         }
 
         void Populate()
@@ -318,11 +349,11 @@ namespace RomanWallpaper
             var shown = catalog.Where(x => x.Approved).OrderBy(x => Array.IndexOf(Palette.Keys, x.Colour ?? "Neutral")).ThenBy(x => x.Title).ToList();
             foreach (var e in shown)
             {
-                thumbs.Images.Add(Letterbox(e.Thumb ?? e.File, false));
-                thumbs.Images.Add(Letterbox(e.Thumb ?? e.File, true));
-                var it = new ListViewItem(e.Title) { Tag = e, Checked = !settings.Excluded.Contains(e.Url),
-                    ToolTipText = e.Title + "\n" + e.Width + " x " + e.Height + " px\nMain colour: " + Palette.Label(e.Colour) + "\nTone: " + TonePalette.Label(e.Tone ?? "Deep") };
-                list.Items.Add(it);
+                using (var img = LoadThumb(e.Thumb ?? e.File))
+                    // per picture: [in, in+dimmed, out, out+dimmed]
+                    foreach (var v in new[] { new[] { true, false }, new[] { true, true }, new[] { false, false }, new[] { false, true } })
+                        thumbs.Images.Add(Letterbox(img, v[1], v[0]));
+                list.Items.Add(new ListViewItem(e.Title) { Tag = e });
             }
             Restyle();
             list.EndUpdate();
@@ -331,13 +362,13 @@ namespace RomanWallpaper
             {
                 string key = Palette.Keys[i];
                 int n = shown.Count(x => x.Colour == key);
-                colourBoxes[i].Text = Palette.Labels[i] + "  (" + n + ")";
+                colourBoxes[i].Text = L.T(Palette.Labels[i]) + "  (" + n + ")";
             }
             for (int i = 0; i < toneBoxes.Length; i++)
             {
                 string key = TonePalette.Keys[i];
                 int n = shown.Count(x => (x.Tone ?? "Deep") == key);
-                toneBoxes[i].Text = TonePalette.Labels[i] + "  (" + n + ")";
+                toneBoxes[i].Text = L.T(TonePalette.Labels[i]) + "  (" + n + ")";
             }
         }
 
@@ -348,24 +379,23 @@ namespace RomanWallpaper
                 var it = list.Items[i];
                 var e = (Entry)it.Tag;
                 bool colourOk = settings.Colours.Contains(e.Colour ?? "Neutral") && (settings.Tones == null || settings.Tones.Contains(e.Tone ?? "Deep"));
-                bool on = colourOk && it.Checked;
-                it.ImageIndex = i * 2 + (on ? 0 : 1);
-                it.ForeColor = on ? Fg : Dim;
+                bool included = !settings.Excluded.Contains(e.Url);
+                it.ImageIndex = i * 4 + (included ? 0 : 2) + (colourOk ? 0 : 1);
+                it.ForeColor = colourOk && included ? Fg : Dim;
+                it.ToolTipText = e.Title + "\n" + e.Width + " × " + e.Height + " px\n" + L.F("Main colour: {0}", Palette.Label(e.Colour))
+                    + "\n" + L.F("Tone: {0}", TonePalette.Label(e.Tone ?? "Deep")) + "\n" + L.T(included ? "In rotation" : "Out of rotation");
             }
         }
 
         string Summary()
         {
             int n = catalog.Count(e => Engine.Allowed(e, settings));
-            return n + " of " + catalog.Count(e => e.Approved) + " pictures in rotation.";
+            return L.F("{0} of {1} pictures in rotation.", n, catalog.Count(e => e.Approved));
         }
 
-        void OnItemChecked(object sender, ItemCheckedEventArgs e)
+        void ToggleRotation(Entry entry)
         {
-            if (loading) return;
-            var entry = (Entry)e.Item.Tag;
-            settings.Excluded.Remove(entry.Url);
-            if (!e.Item.Checked) settings.Excluded.Add(entry.Url);
+            if (!settings.Excluded.Remove(entry.Url)) settings.Excluded.Add(entry.Url);
             SaveSettings();
             Restyle();
             SetStatus(Summary());
@@ -375,36 +405,57 @@ namespace RomanWallpaper
         void OnListClick(object sender, MouseEventArgs m)
         {
             var hit = list.HitTest(m.Location);
-            if (hit.Item == null || hit.Location == ListViewHitTestLocations.StateImage) return;   // the tick box itself
+            if (hit.Item == null) return;
             var item = hit.Item;
             var entry = (Entry)item.Tag;
-            if (m.Button == MouseButtons.Left) { ShowOn(entry, Engine.PrimaryMonitorNumber()); return; }
+            if (m.Button == MouseButtons.Left) { ToggleRotation(entry); return; }
             if (m.Button != MouseButtons.Right) return;
 
             var menu = new ContextMenuStrip();
             List<MonitorInfo> mons;
             try { mons = Engine.NumberedMonitors(); } catch { mons = new List<MonitorInfo>(); }
             int primary = Engine.PrimaryMonitorNumber();
-            for (int i = 0; i < mons.Count; i++)
-            {
-                int n = i + 1;
-                string text = "Show on monitor " + n + " (" + mons[i].Width + "×" + mons[i].Height + (n == primary ? ", main" : "") + ")";
-                menu.Items.Add(text, null, delegate { ShowOn(entry, n); });
-            }
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(item.Checked ? "Leave out of automatic changes" : "Include in automatic changes", null, delegate { item.Checked = !item.Checked; });
+            if (settings.Span && mons.Count > 1)
+                menu.Items.Add(L.T("Show across all monitors"), null, delegate { ShowOn(entry, primary); });
+            else
+                for (int i = 0; i < mons.Count; i++)
+                {
+                    int n = i + 1;
+                    string text = L.F(n == primary ? "Show on monitor {0} ({1}×{2}, main)" : "Show on monitor {0} ({1}×{2})", n, mons[i].Width, mons[i].Height);
+                    menu.Items.Add(text, null, delegate { ShowOn(entry, n); });
+                }
             menu.Closed += delegate { BeginInvoke((Action)(() => menu.Dispose())); };
             menu.Show(list, m.Location);
         }
 
         void ShowOn(Entry entry, int monitor)
         {
-            Work("Putting " + entry.Title + " on monitor " + monitor + "...", p => Engine.Locked(() => Engine.ShowOn(entry.Url, monitor)), () =>
+            bool span = settings.Span && spanBox.Enabled;
+            Work(span ? L.F("Spreading {0} across your monitors...", entry.Title) : L.F("Putting {0} on monitor {1}...", entry.Title, monitor),
+                p => Engine.Locked(() => Engine.ShowOn(entry.Url, monitor)), () =>
             {
                 settings = Store.LoadSettings();
                 ShowNow();
-                SetStatus(entry.Title + " is on monitor " + monitor + ". " + Summary());
+                SetStatus((span ? L.F("{0} spans your monitors.", entry.Title) : L.F("{0} is on monitor {1}.", entry.Title, monitor)) + " " + Summary());
             });
+        }
+
+        void OnSpanChanged(object sender, EventArgs e)
+        {
+            if (loading) return;
+            settings.Span = spanBox.Checked;
+            SaveSettings();
+            Next();
+        }
+
+        void OnLanguageChanged(object sender, EventArgs e)
+        {
+            if (loading || language.SelectedIndex < 0) return;
+            settings.Language = language.SelectedIndex == 0 ? "" : L.Codes[language.SelectedIndex - 1];
+            SaveSettings();
+            L.Publish(settings.Language);
+            RestartRequested = true;   // rebuild the window in the new language
+            Close();
         }
 
         void OnColourChanged(object sender, EventArgs e)
@@ -415,7 +466,7 @@ namespace RomanWallpaper
             SaveSettings();
             Restyle();
             int n = catalog.Count(x => Engine.Allowed(x, settings));
-            SetStatus(n == 0 ? "No pictures match these colours and tones. Tick at least one more." : Summary());
+            SetStatus(n == 0 ? L.T("No pictures match these colours and tones. Tick at least one more.") : Summary());
             refit.Stop(); refit.Start();
         }
 
@@ -427,8 +478,8 @@ namespace RomanWallpaper
             SaveSettings();
             ThreadPool.QueueUserWorkItem(delegate
             {
-                try { Schedule.Apply(hours); BeginInvoke((Action)(() => SetStatus("Schedule saved: " + IntervalNames[Array.IndexOf(IntervalValues, hours)].ToLowerInvariant() + "."))); }
-                catch (Exception ex) { BeginInvoke((Action)(() => SetStatus("Could not update the schedule: " + ex.Message))); }
+                try { Schedule.Apply(hours); BeginInvoke((Action)(() => SetStatus(L.F("Schedule saved: {0}.", L.T(IntervalNames[Array.IndexOf(IntervalValues, hours)]))))); }
+                catch (Exception ex) { BeginInvoke((Action)(() => SetStatus(L.F("Could not update the schedule: {0}", ex.Message)))); }
             });
         }
 
@@ -437,6 +488,7 @@ namespace RomanWallpaper
             // merge with what the background task may have written (recent/current)
             var latest = Store.LoadSettings();
             latest.Colours = settings.Colours; latest.Tones = settings.Tones; latest.Excluded = settings.Excluded; latest.IntervalHours = settings.IntervalHours;
+            latest.Span = settings.Span; latest.Language = settings.Language;
             Store.SaveSettings(latest);
             settings = latest;
         }
@@ -450,7 +502,7 @@ namespace RomanWallpaper
             var fresh = new List<Control>();
             int w = (S(272) - S(10)) / 2, h = (int)Math.Round(w * 9.0 / 16);
             if (settings.Current == null || settings.Current.Count == 0)
-                fresh.Add(new Label { Text = "Nothing yet. Press Next pictures.", ForeColor = Dim, AutoSize = true });
+                fresh.Add(new Label { Text = L.T("Nothing yet. Press Next pictures."), ForeColor = Dim, AutoSize = true });
             else
                 foreach (var s in settings.Current.OrderBy(x => x.Monitor))
                 {
@@ -462,7 +514,7 @@ namespace RomanWallpaper
                     var tip = new ToolTip();
                     tip.SetToolTip(pb, s.Title + " (" + s.Size + ")");
                     cell.Controls.Add(pb);
-                    cell.Controls.Add(new Label { Text = "Monitor " + s.Monitor + "\n" + s.Title, ForeColor = Fg, AutoSize = true, AutoEllipsis = true,
+                    cell.Controls.Add(new Label { Text = L.F("Monitor {0}", s.Monitor) + "\n" + s.Title, UseMnemonic = false, ForeColor = Fg, AutoSize = true, AutoEllipsis = true,
                         MaximumSize = new Size(w, S(40)), Font = new Font("Segoe UI", 8.5F), Margin = new Padding(0, S(3), 0, 0) });
                     fresh.Add(cell);
                 }
@@ -512,23 +564,23 @@ namespace RomanWallpaper
 
         void Next()
         {
-            Work("Choosing new pictures...", p => Engine.Locked(() => Engine.Apply(p)), () =>
+            Work(L.T("Choosing new pictures..."), p => Engine.Locked(() => Engine.Apply(p)), () =>
             {
                 settings = Store.LoadSettings();
                 catalog = Store.LoadCatalog();
                 ShowNow();
-                SetStatus("New pictures set. " + Summary());
+                SetStatus(L.T("New pictures set.") + " " + Summary());
             });
         }
 
         void RefreshCatalog()
         {
-            Work("Checking NASA for pictures (first run downloads about 400 MB)...", p => Engine.Locked(() => Engine.UpdateCatalog(p)), () =>
+            Work(L.T("Checking NASA for pictures (first run downloads about 400 MB)..."), p => Engine.Locked(() => Engine.UpdateCatalog(p)), () =>
             {
                 settings = Store.LoadSettings();
                 catalog = Store.LoadCatalog();
                 Populate();
-                SetStatus("Pictures up to date. " + Summary());
+                SetStatus(L.T("Pictures up to date.") + " " + Summary());
                 if (settings.Current == null || settings.Current.Count == 0) Next();
             });
         }

@@ -62,6 +62,8 @@ namespace RomanWallpaper
         public int IntervalHours { get; set; }          // -1 = never, 0 = at sign-in only, else hours
         public List<string> Colours { get; set; }       // allowed dominant colours
         public List<string> Tones { get; set; }         // allowed tones
+        public bool Span { get; set; }                  // one picture across all monitors
+        public string Language { get; set; }            // UI language code; null/empty = follow Windows
         public List<string> Excluded { get; set; }      // URLs the user never wants
         public List<string> Recent { get; set; }
         public List<Shown> Current { get; set; }
@@ -299,6 +301,53 @@ namespace RomanWallpaper
             return null;
         }
 
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+        [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint dpiX, out uint dpiY);
+
+        // Windows' scale factor for a monitor (1.5 = 150%), which tracks its pixel density.
+        public static double Scale(MonitorInfo m)
+        {
+            try
+            {
+                var p = new POINT { X = (m.Bounds.Left + m.Bounds.Right) / 2, Y = (m.Bounds.Top + m.Bounds.Bottom) / 2 };
+                uint dx, dy;
+                if (GetDpiForMonitor(MonitorFromPoint(p, 2), 0, out dx, out dy) == 0 && dx > 0) return dx / 96.0;
+            }
+            catch { }
+            return 1.0;
+        }
+
+        // Where each monitor sits on one shared "sky", in units that are about the same physical size on every
+        // monitor (pixels divided by the monitor's scale factor), keeping the arrangement from Display settings.
+        public static List<RectangleF> SpanLayout(List<MonitorInfo> mons)
+        {
+            var scale = mons.Select(Scale).ToList();
+            var place = new RectangleF?[mons.Count];
+            place[0] = new RectangleF(0, 0, (float)(mons[0].Width / scale[0]), (float)(mons[0].Height / scale[0]));
+            var queue = new Queue<int>(); queue.Enqueue(0);
+            while (queue.Count > 0)
+            {
+                int p = queue.Dequeue(); var P = mons[p].Bounds; var pp = place[p].Value; double sp = scale[p];
+                for (int m = 0; m < mons.Count; m++)
+                {
+                    if (place[m] != null) continue;
+                    var M = mons[m].Bounds; float w = (float)(mons[m].Width / scale[m]), h = (float)(mons[m].Height / scale[m]);
+                    bool vOverlap = M.Top < P.Bottom && M.Bottom > P.Top, hOverlap = M.Left < P.Right && M.Right > P.Left;
+                    float ox = (float)((M.Left - P.Left) / sp), oy = (float)((M.Top - P.Top) / sp);
+                    if (M.Left == P.Right && vOverlap) place[m] = new RectangleF(pp.Right, pp.Top + oy, w, h);
+                    else if (M.Right == P.Left && vOverlap) place[m] = new RectangleF(pp.Left - w, pp.Top + oy, w, h);
+                    else if (M.Top == P.Bottom && hOverlap) place[m] = new RectangleF(pp.Left + ox, pp.Bottom, w, h);
+                    else if (M.Bottom == P.Top && hOverlap) place[m] = new RectangleF(pp.Left + ox, pp.Top - h, w, h);
+                    if (place[m] != null) queue.Enqueue(m);
+                }
+            }
+            for (int m = 0; m < mons.Count; m++)   // monitors that touch none of the others
+                if (place[m] == null)
+                    place[m] = new RectangleF((float)(mons[m].Bounds.Left / scale[0]), (float)(mons[m].Bounds.Top / scale[0]),
+                                              (float)(mons[m].Width / scale[m]), (float)(mons[m].Height / scale[m]));
+            return place.Select(r => r.Value).ToList();
+        }
+
         public static void Set(string monitorId, string path)
         {
             var dw = (IDesktopWallpaper)new DesktopWallpaperClass();
@@ -498,14 +547,62 @@ namespace RomanWallpaper
                     g.DrawImage(img, new Rectangle((W - dw) / 2, (H - dh) / 2, dw, dh), 0, 0, img.Width, img.Height, GraphicsUnit.Pixel, ia);
                     mode = "fit";
                 }
-                var enc = ImageCodecInfo.GetImageEncoders().First(e => e.MimeType == "image/jpeg");
-                using (var ep = new EncoderParameters(1))
-                {
-                    ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
-                    bmp.Save(dst, enc, ep);
-                }
+                SaveJpeg(bmp, dst, quality);
                 return mode;
             }
+        }
+
+        static void SaveJpeg(Bitmap bmp, string dst, long quality)
+        {
+            var enc = ImageCodecInfo.GetImageEncoders().First(e => e.MimeType == "image/jpeg");
+            using (var ep = new EncoderParameters(1))
+            {
+                ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
+                bmp.Save(dst, enc, ep);
+            }
+        }
+
+        // One picture across several monitors, cropped (never stretched) so each monitor is a window onto the same sky.
+        // places: each monitor's spot in SpanLayout units; sizes: its pixels. Returns false if the picture can't
+        // cover the whole span clear of black mosaic edges.
+        public static bool RenderSpan(string src, List<RectangleF> places, List<Size> sizes, List<string> dsts)
+        {
+            float ux = places.Min(r => r.Left), uy = places.Min(r => r.Top);
+            float uw = places.Max(r => r.Right) - ux, uh = places.Max(r => r.Bottom) - uy;
+            double k = 0;   // output pixels per layout unit, at the sharpest monitor
+            for (int i = 0; i < places.Count; i++) k = Math.Max(k, sizes[i].Width / places[i].Width);
+            double W = uw * k, H = uh * k;
+            using (var img = Image.FromFile(src))
+            {
+                double sa = (double)img.Width / img.Height, ta = W / H;
+                int cw, ch;
+                if (sa > ta) { ch = img.Height; cw = (int)Math.Round(ch * ta); } else { cw = img.Width; ch = (int)Math.Round(cw / ta); }
+                cw = Math.Min(cw, img.Width); ch = Math.Min(ch, img.Height);
+                double minScale = Math.Min(1.0, 0.75 * Math.Max(W / cw, H / ch));
+                bool clean;
+                Rectangle r = BestCrop(img, cw, ch, minScale, out clean);
+                if (!clean) return false;
+                using (var ia = new ImageAttributes())
+                {
+                    ia.SetWrapMode(WrapMode.TileFlipXY);
+                    for (int i = 0; i < places.Count; i++)
+                    {
+                        var p = places[i];
+                        float sx = r.X + (p.Left - ux) / uw * r.Width, sy = r.Y + (p.Top - uy) / uh * r.Height;
+                        float sw = p.Width / uw * r.Width, sh = p.Height / uh * r.Height;
+                        using (var bmp = new Bitmap(sizes[i].Width, sizes[i].Height, PixelFormat.Format24bppRgb))
+                        using (var g = Graphics.FromImage(bmp))
+                        {
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            g.CompositingQuality = CompositingQuality.HighQuality;
+                            g.DrawImage(img, new Rectangle(0, 0, bmp.Width, bmp.Height), sx, sy, sw, sh, GraphicsUnit.Pixel, ia);
+                            SaveJpeg(bmp, dsts[i], 97);
+                        }
+                    }
+                }
+            }
+            return true;
         }
     }
 
@@ -579,7 +676,7 @@ namespace RomanWallpaper
             {
                 string page = queue.Dequeue();
                 if (!seen.Add(page)) continue;
-                if (progress != null) progress("Reading NASA pages (" + (pages + 1) + ")...");
+                if (progress != null) progress(L.F("Reading NASA pages ({0})...", pages + 1));
                 string html = Fetch(page);
                 if (html == null) continue;
                 pages++;
@@ -669,7 +766,7 @@ namespace RomanWallpaper
                     if (e.Page != kv.Page) e.Description = null;
                     e.Title = kv.Title; e.Page = kv.Page; catalog.Add(e); continue;
                 }
-                if (progress != null) progress("Fetching image " + n + " of " + candidates.Count + "...");
+                if (progress != null) progress(L.F("Fetching image {0} of {1}...", n, candidates.Count));
                 string file = Download(url);
                 if (file == null) continue;
                 e = new Entry { Url = url, Title = kv.Title, Page = kv.Page, File = file, Analysis = AnalysisVersion };
@@ -768,13 +865,14 @@ namespace RomanWallpaper
         {
             Store.Ensure();
             var e = Store.LoadCatalog().FirstOrDefault(x => x.Url == url);
-            if (e == null || !System.IO.File.Exists(e.File)) throw new InvalidOperationException("That picture isn't downloaded. Press Check NASA for new pictures.");
+            if (e == null || !System.IO.File.Exists(e.File)) throw new InvalidOperationException(L.T("That picture isn't downloaded. Press Check NASA for new pictures."));
             var monitors = NumberedMonitors();
-            if (monitorNumber < 1 || monitorNumber > monitors.Count) throw new InvalidOperationException("Monitor " + monitorNumber + " isn't connected.");
+            if (Store.LoadSettings().Span && monitors.Count > 1) return ApplySpan(new List<Entry> { e }, monitors, null);
+            if (monitorNumber < 1 || monitorNumber > monitors.Count) throw new InvalidOperationException(L.F("Monitor {0} isn't connected.", monitorNumber));
             var mon = monitors[monitorNumber - 1];
             string dst = Path.Combine(Store.OutDir, "monitor" + monitorNumber + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".jpg");
             string mode = Img.Render(e.File, dst, mon.Width, mon.Height);
-            if (mode == null) throw new InvalidOperationException(e.Title + " can't be cropped clear of its black edges for monitor " + monitorNumber + " (" + mon.Width + "x" + mon.Height + ").");
+            if (mode == null) throw new InvalidOperationException(L.F("{0} can't be cropped clear of its black edges for monitor {1} ({2}).", e.Title, monitorNumber, mon.Width + "×" + mon.Height));
             Desktop.Set(mon.Id, dst);
             Store.Log("Monitor " + monitorNumber + " (" + mon.Width + "x" + mon.Height + "): " + e.Title + "  [chosen by hand, " + mode + "]");
             var s = Store.LoadSettings();
@@ -785,6 +883,61 @@ namespace RomanWallpaper
             s.Recent.Add(e.Url);
             Store.SaveSettings(s);
             return s.Current;
+        }
+
+        // Span mode: one picture across all monitors. Tries candidates (best first) until one covers the span cleanly.
+        static List<Shown> ApplySpan(List<Entry> candidates, List<MonitorInfo> monitors, HashSet<string> recent, Action<string> progress = null)
+        {
+            var places = Desktop.SpanLayout(monitors);
+            var sizes = monitors.Select(m => new Size(m.Width, m.Height)).ToList();
+            float uw = places.Max(r => r.Right) - places.Min(r => r.Left), uh = places.Max(r => r.Bottom) - places.Min(r => r.Top);
+            double k = 0; for (int i = 0; i < places.Count; i++) k = Math.Max(k, sizes[i].Width / places[i].Width);
+            double W = uw * k, H = uh * k, ta = W / H;
+            var rand = new Random();
+            var ranked = candidates.Select(e =>
+            {
+                double sa = (double)e.Width / e.Height, cropW = sa > ta ? e.Height * ta : e.Width;
+                double res = cropW / W;   // below 1 = enlarged on the sharpest monitor
+                double f = candidates.Count == 1 ? 1 : res < 0.6 ? 0 : Math.Min(1.2, res) * (0.6 + 0.8 * rand.NextDouble());
+                if (recent != null && recent.Contains(e.Url)) f *= 0.05;
+                return new KeyValuePair<double, Entry>(f, e);
+            }).Where(kv => kv.Key > 0).OrderByDescending(kv => kv.Key).Select(kv => kv.Value).ToList();
+            if (progress != null) progress(L.F("Fitting one picture across {0} monitors...", monitors.Count));
+            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            var dsts = monitors.Select((m, i) => Path.Combine(Store.OutDir, "span" + (i + 1) + "-" + stamp + ".jpg")).ToList();
+            Entry pick = null;
+            foreach (var e in ranked)
+            {
+                if (Img.RenderSpan(e.File, places, sizes, dsts)) { pick = e; break; }
+                Store.Log("  " + e.Title + " can't span " + monitors.Count + " monitors clear of its black mosaic edges; trying another.");
+            }
+            if (pick == null)
+            {
+                if (candidates.Count == 1) throw new InvalidOperationException(L.F("{0} can't be spread across your monitors without black edges.", candidates[0].Title));
+                throw new InvalidOperationException(L.T("None of the pictures can be spread across your monitors without black edges."));
+            }
+            var shown = new List<Shown>();
+            for (int i = 0; i < monitors.Count; i++)
+            {
+                Desktop.Set(monitors[i].Id, dsts[i]);
+                shown.Add(new Shown { Monitor = i + 1, MonitorId = monitors[i].Id, Url = pick.Url, Title = pick.Title, Rendered = dsts[i], Size = monitors[i].Width + "x" + monitors[i].Height });
+            }
+            Store.Log("Span across " + monitors.Count + " monitors (" + string.Join(", ", places.Select(p => Math.Round(p.Width) + "x" + Math.Round(p.Height) + "@" + Math.Round(p.Left) + "," + Math.Round(p.Top))) + "): " + pick.Title);
+            var s = Store.LoadSettings();
+            s.Recent.Add(pick.Url);
+            if (s.Recent.Count > 60) s.Recent = s.Recent.Skip(s.Recent.Count - 60).ToList();
+            s.Current = shown;
+            Store.SaveSettings(s);
+            CleanRendered(shown);
+            return shown;
+        }
+
+        static void CleanRendered(List<Shown> shown)
+        {
+            var keepFiles = new HashSet<string>(shown.Select(x => x.Rendered), StringComparer.OrdinalIgnoreCase);
+            foreach (var f in Directory.GetFiles(Store.OutDir, "*.jpg"))
+                if (!keepFiles.Contains(f) && System.IO.File.GetLastWriteTime(f) < DateTime.Now.AddMinutes(-10))
+                    try { System.IO.File.Delete(f); } catch { }
         }
 
         // Picks a different suitable image for every monitor and applies it. Returns what is now shown.
@@ -798,8 +951,21 @@ namespace RomanWallpaper
             var catalog = onlyMisfits ? Store.LoadCatalog() : EnsureCatalog(progress);
             var s = Store.LoadSettings();
             var pool = catalog.Where(e => Allowed(e, s) && System.IO.File.Exists(e.File)).ToList();
-            if (pool.Count == 0) throw new InvalidOperationException("No pictures match your colour and tone choices. Tick more of them in the control panel.");
+            if (pool.Count == 0) throw new InvalidOperationException(L.T("No pictures match your colour and tone choices. Tick more of them in the control panel."));
             var monitors = NumberedMonitors();
+            if (s.Span && monitors.Count > 1)
+            {
+                if (onlyMisfits)
+                {
+                    var allowed = new HashSet<string>(pool.Select(e => e.Url));
+                    var cur = s.Current ?? new List<Shown>();
+                    bool intact = cur.Count == monitors.Count && cur.Select(c => c.Url).Distinct().Count() == 1 && allowed.Contains(cur[0].Url)
+                        && monitors.All(m => cur.Any(c => string.Equals(c.MonitorId, m.Id, StringComparison.OrdinalIgnoreCase)));
+                    if (intact) return null;
+                }
+                var spanRecent = new HashSet<string>(s.Recent.Skip(Math.Max(0, s.Recent.Count - Math.Max(0, pool.Count - 2))));
+                return ApplySpan(pool, monitors, spanRecent, progress);
+            }
             var keep = new Dictionary<string, Shown>(StringComparer.OrdinalIgnoreCase);
             if (onlyMisfits)
             {
@@ -820,7 +986,7 @@ namespace RomanWallpaper
                 i++;
                 Shown kept;
                 if (keep.TryGetValue(mon.Id, out kept)) { kept.Monitor = i; shown.Add(kept); continue; }
-                if (progress != null) progress("Preparing monitor " + i + " of " + monitors.Count + "...");
+                if (progress != null) progress(L.F("Preparing monitor {0} of {1}...", i, monitors.Count));
                 var ranked = new List<KeyValuePair<double, Entry>>();
                 foreach (var e in pool)
                 {

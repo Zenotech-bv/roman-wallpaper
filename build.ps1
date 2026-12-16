@@ -129,7 +129,7 @@ $shellOut = Join-Path $build 'shell'
 New-Item -ItemType Directory -Force $shellOut | Out-Null
 $dll = Join-Path $shellOut 'RomanWallpaperShell.dll'
 $shellSrc = Join-Path $root 'shell'
-cmd /c "`"$vsPath\VC\Auxiliary\Build\vcvars64.bat`" >nul && cd /d `"$shellOut`" && cl /nologo /O2 /W4 /EHsc /MT /DUNICODE /D_UNICODE /LD `"$shellSrc\RomanShell.cpp`" /link /DEF:`"$shellSrc\RomanShell.def`" /OUT:RomanWallpaperShell.dll ole32.lib shell32.lib shlwapi.lib user32.lib" | Out-Null
+cmd /c "`"$vsPath\VC\Auxiliary\Build\vcvars64.bat`" >nul && cd /d `"$shellOut`" && cl /nologo /O2 /W4 /EHsc /MT /DUNICODE /D_UNICODE /LD `"$shellSrc\RomanShell.cpp`" /link /DEF:`"$shellSrc\RomanShell.def`" /OUT:RomanWallpaperShell.dll ole32.lib shell32.lib shlwapi.lib user32.lib advapi32.lib" | Out-Null
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $dll)) { throw 'Shell DLL compile failed' }
 
 # signing certificate: self-signed, kept in the builder's personal store and reused across builds
