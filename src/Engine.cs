@@ -1,4 +1,4 @@
-﻿// Roman Wallpaper - engine: finds, curates, renders and applies NASA Roman Space Telescope images per monitor.
+// Roman Wallpaper - engine: finds, curates, renders and applies NASA Roman Space Telescope images per monitor.
 // Builds with the .NET Framework 4 compiler (C# 5).
 using System;
 using System.Collections.Generic;
@@ -521,8 +521,9 @@ namespace RomanWallpaper
                 string mode;
                 if (keep >= minKeep || (cw >= 1.2 * W && ch >= 1.2 * H))
                 {
-                    // zoom in as far as needed to lose the black mosaic edges, enlarging at most 1.33x
-                    double minScale = 0.75 * Math.Max((double)W / cw, (double)H / ch);
+                    // zoom in as far as needed to lose the black mosaic edges, but never past the monitor's own pixels
+                    double minScale = Math.Max((double)W / cw, (double)H / ch);
+                    if (minScale > 1.0 && strict) return null;
                     bool clean;
                     Rectangle r = BestCrop(img, cw, ch, minScale, out clean);
                     if (!clean && strict) return null;
@@ -531,6 +532,7 @@ namespace RomanWallpaper
                 }
                 else
                 {
+                    if (strict && Math.Min((double)W / img.Width, (double)H / img.Height) > 1.0) return null;   // would be enlarged
                     int bw = Math.Max(2, W / 32), bh = Math.Max(2, H / 32);
                     using (var small = new Bitmap(bw, bh, PixelFormat.Format24bppRgb))
                     {
@@ -578,7 +580,8 @@ namespace RomanWallpaper
                 int cw, ch;
                 if (sa > ta) { ch = img.Height; cw = (int)Math.Round(ch * ta); } else { cw = img.Width; ch = (int)Math.Round(cw / ta); }
                 cw = Math.Min(cw, img.Width); ch = Math.Min(ch, img.Height);
-                double minScale = Math.Min(1.0, 0.75 * Math.Max(W / cw, H / ch));
+                double minScale = Math.Max(W / cw, H / ch);   // every monitor gets at least its own pixels
+                if (minScale > 1.0) return false;
                 bool clean;
                 Rectangle r = BestCrop(img, cw, ch, minScale, out clean);
                 if (!clean) return false;
@@ -831,6 +834,33 @@ namespace RomanWallpaper
                 && (s.Tones == null || s.Tones.Contains(e.Tone ?? "Deep"));
         }
 
+        // URLs of pictures with at least the native pixels of the screen area they would cover: any one monitor,
+        // or in span mode the monitors together. Others are never shown.
+        public static HashSet<string> SharpEnough(IEnumerable<Entry> entries, bool span)
+        {
+            var result = new HashSet<string>();
+            List<MonitorInfo> monitors;
+            try { monitors = NumberedMonitors(); } catch { return new HashSet<string>(entries.Select(e => e.Url)); }
+            if (monitors.Count == 0) return new HashSet<string>(entries.Select(e => e.Url));
+            double W = 0, H = 0;
+            if (span && monitors.Count > 1)
+            {
+                var places = Desktop.SpanLayout(monitors);
+                float uw = places.Max(r => r.Right) - places.Min(r => r.Left), uh = places.Max(r => r.Bottom) - places.Min(r => r.Top);
+                double k = 0; for (int i = 0; i < places.Count; i++) k = Math.Max(k, monitors[i].Width / places[i].Width);
+                W = uw * k; H = uh * k;
+            }
+            foreach (var e in entries)
+            {
+                if (e.Width <= 0 || e.Height <= 0) continue;
+                bool ok;
+                if (W > 0) { double ta = W / H, sa = (double)e.Width / e.Height; ok = (sa > ta ? e.Height * ta : e.Width) >= W; }
+                else ok = monitors.Any(m => Fit(e, m) > 0);
+                if (ok) result.Add(e.Url);
+            }
+            return result;
+        }
+
         static double Fit(Entry e, MonitorInfo m)
         {
             double keep = Img.KeepFraction(e.Width, e.Height, m.Width, m.Height);
@@ -839,11 +869,11 @@ namespace RomanWallpaper
             if (keep >= 0.5)
             {
                 double res = cropW / m.Width;
-                return res < 0.9 ? 0 : keep * Math.Min(1.5, res);
+                return res < 1 ? 0 : keep * Math.Min(1.5, res);   // never enlarged: at least the monitor's own pixels
             }
             if (cropW >= 1.2 * m.Width && cropH >= 1.2 * m.Height) return 0.5;
             double fitRes = Math.Min((double)e.Width / m.Width, (double)e.Height / m.Height);
-            return fitRes < 0.9 ? 0 : 0.35;
+            return fitRes < 1 ? 0 : 0.35;
         }
 
         // Monitors in the order used for "Monitor 1, 2, ..." everywhere: biggest first.
@@ -871,6 +901,7 @@ namespace RomanWallpaper
             if (monitorNumber < 1 || monitorNumber > monitors.Count) throw new InvalidOperationException(L.F("Monitor {0} isn't connected.", monitorNumber));
             var mon = monitors[monitorNumber - 1];
             string dst = Path.Combine(Store.OutDir, "monitor" + monitorNumber + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".jpg");
+            if (Fit(e, mon) <= 0) throw new InvalidOperationException(L.F("{0} has fewer pixels than monitor {1} ({2}) and would look soft.", e.Title, monitorNumber, mon.Width + "×" + mon.Height));
             string mode = Img.Render(e.File, dst, mon.Width, mon.Height);
             if (mode == null) throw new InvalidOperationException(L.F("{0} can't be cropped clear of its black edges for monitor {1} ({2}).", e.Title, monitorNumber, mon.Width + "×" + mon.Height));
             Desktop.Set(mon.Id, dst);
@@ -897,11 +928,16 @@ namespace RomanWallpaper
             var ranked = candidates.Select(e =>
             {
                 double sa = (double)e.Width / e.Height, cropW = sa > ta ? e.Height * ta : e.Width;
-                double res = cropW / W;   // below 1 = enlarged on the sharpest monitor
-                double f = candidates.Count == 1 ? 1 : res < 0.6 ? 0 : Math.Min(1.2, res) * (0.6 + 0.8 * rand.NextDouble());
+                double res = cropW / W;   // below 1 = enlarged on the sharpest monitor: not allowed
+                double f = res < 1 ? 0 : Math.Min(1.5, res) * (0.6 + 0.8 * rand.NextDouble());
                 if (recent != null && recent.Contains(e.Url)) f *= 0.05;
                 return new KeyValuePair<double, Entry>(f, e);
             }).Where(kv => kv.Key > 0).OrderByDescending(kv => kv.Key).Select(kv => kv.Value).ToList();
+            if (ranked.Count == 0)
+            {
+                if (candidates.Count == 1) throw new InvalidOperationException(L.F("{0} has fewer pixels than your monitors together ({1}) and would look soft.", candidates[0].Title, Math.Round(W) + "×" + Math.Round(H)));
+                throw new InvalidOperationException(L.F("No picture has enough pixels to span your monitors sharply ({0}).", Math.Round(W) + "×" + Math.Round(H)));
+            }
             if (progress != null) progress(L.F("Fitting one picture across {0} monitors...", monitors.Count));
             string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
             var dsts = monitors.Select((m, i) => Path.Combine(Store.OutDir, "span" + (i + 1) + "-" + stamp + ".jpg")).ToList();
@@ -960,6 +996,7 @@ namespace RomanWallpaper
                     var allowed = new HashSet<string>(pool.Select(e => e.Url));
                     var cur = s.Current ?? new List<Shown>();
                     bool intact = cur.Count == monitors.Count && cur.Select(c => c.Url).Distinct().Count() == 1 && allowed.Contains(cur[0].Url)
+                        && SharpEnough(pool.Where(e => e.Url == cur[0].Url), true).Count == 1
                         && monitors.All(m => cur.Any(c => string.Equals(c.MonitorId, m.Id, StringComparison.OrdinalIgnoreCase)));
                     if (intact) return null;
                 }
@@ -971,7 +1008,11 @@ namespace RomanWallpaper
             {
                 var allowed = new HashSet<string>(pool.Select(e => e.Url));
                 foreach (var c in s.Current ?? new List<Shown>())
-                    if (c.MonitorId != null && allowed.Contains(c.Url) && System.IO.File.Exists(c.Rendered)) keep[c.MonitorId] = c;
+                {
+                    var mon = monitors.FirstOrDefault(m => string.Equals(m.Id, c.MonitorId, StringComparison.OrdinalIgnoreCase));
+                    var ce = pool.FirstOrDefault(e => e.Url == c.Url);
+                    if (mon != null && ce != null && Fit(ce, mon) > 0 && System.IO.File.Exists(c.Rendered)) keep[c.MonitorId] = c;
+                }
                 if (monitors.All(m => keep.ContainsKey(m.Id))) return null;
             }
             int avoid = Math.Max(0, Math.Min(s.Recent.Count, pool.Count - monitors.Count * 2));

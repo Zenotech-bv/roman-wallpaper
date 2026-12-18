@@ -141,7 +141,15 @@ namespace RomanWallpaper
             var main = new Panel { Dock = DockStyle.Fill, Padding = P(18, 12, 12, 8), BackColor = Bg };
             listHint = new Label { Dock = DockStyle.Top, Height = S(50), ForeColor = Dim, AutoEllipsis = true,
                 Text = L.T("Click a picture to add it to or take it out of rotation; a blue border means it's in.") + "\n" +
-                       L.T("Right-click a picture to show it now. Dimmed pictures are hidden by your colour or tone choices.") };
+                       L.T("Right-click a picture to show it now. Dimmed pictures are hidden by your colour or tone choices, or have too few pixels for your screens.") };
+            listHint.AutoEllipsis = false;
+            // grow the hint to as many lines as its (translated) text needs at the current width
+            listHint.SizeChanged += delegate
+            {
+                int h = TextRenderer.MeasureText(listHint.Text, listHint.Font, new Size(Math.Max(1, listHint.Width), int.MaxValue),
+                                                 TextFormatFlags.WordBreak).Height + S(10);
+                if (Math.Abs(listHint.Height - h) > 1) listHint.Height = h;
+            };
             thumbs = new ImageList { ImageSize = ThumbSize, ColorDepth = ColorDepth.Depth24Bit };
             list = new ListView { Dock = DockStyle.Fill, View = View.LargeIcon, BackColor = Bg, ForeColor = Fg,
                 BorderStyle = BorderStyle.None, LargeImageList = thumbs, ShowItemToolTips = true, MultiSelect = false };
@@ -256,8 +264,8 @@ namespace RomanWallpaper
         {
             var current = settings.Current ?? new List<Shown>();
             var byUrl = catalog.ToDictionary(x => x.Url, x => x);
-            bool misfit = current.Count == 0 || current.Any(c => { Entry e; return !byUrl.TryGetValue(c.Url, out e) || !Engine.Allowed(e, settings); });
-            if (!misfit || !catalog.Any(x => Engine.Allowed(x, settings))) return;
+            bool misfit = current.Count == 0 || current.Any(c => { Entry e; return !byUrl.TryGetValue(c.Url, out e) || !Usable(e); });
+            if (!misfit || !catalog.Any(Usable)) return;
             List<Shown> result = null;
             Work(L.T("Replacing pictures that no longer match your choices..."), p => { result = Engine.Locked(() => Engine.Apply(p, true)); }, () =>
             {
@@ -372,24 +380,32 @@ namespace RomanWallpaper
             }
         }
 
+        HashSet<string> sharp = new HashSet<string>();   // pictures with enough pixels for the screens they'd cover
+
+        // In rotation, matching the colour and tone choices, and sharp on these screens.
+        bool Usable(Entry e) { return Engine.Allowed(e, settings) && sharp.Contains(e.Url); }
+
         void Restyle()
         {
+            sharp = Engine.SharpEnough(catalog, settings.Span);
             for (int i = 0; i < list.Items.Count; i++)
             {
                 var it = list.Items[i];
                 var e = (Entry)it.Tag;
-                bool colourOk = settings.Colours.Contains(e.Colour ?? "Neutral") && (settings.Tones == null || settings.Tones.Contains(e.Tone ?? "Deep"));
+                bool isSharp = sharp.Contains(e.Url);
+                bool colourOk = isSharp && settings.Colours.Contains(e.Colour ?? "Neutral") && (settings.Tones == null || settings.Tones.Contains(e.Tone ?? "Deep"));
                 bool included = !settings.Excluded.Contains(e.Url);
                 it.ImageIndex = i * 4 + (included ? 0 : 2) + (colourOk ? 0 : 1);
                 it.ForeColor = colourOk && included ? Fg : Dim;
                 it.ToolTipText = e.Title + "\n" + e.Width + " × " + e.Height + " px\n" + L.F("Main colour: {0}", Palette.Label(e.Colour))
-                    + "\n" + L.F("Tone: {0}", TonePalette.Label(e.Tone ?? "Deep")) + "\n" + L.T(included ? "In rotation" : "Out of rotation");
+                    + "\n" + L.F("Tone: {0}", TonePalette.Label(e.Tone ?? "Deep")) + "\n" + L.T(included ? "In rotation" : "Out of rotation")
+                    + (isSharp ? "" : "\n" + L.T("Too few pixels for your screens"));
             }
         }
 
         string Summary()
         {
-            int n = catalog.Count(e => Engine.Allowed(e, settings));
+            int n = catalog.Count(Usable);
             return L.F("{0} of {1} pictures in rotation.", n, catalog.Count(e => e.Approved));
         }
 
@@ -445,6 +461,7 @@ namespace RomanWallpaper
             if (loading) return;
             settings.Span = spanBox.Checked;
             SaveSettings();
+            Restyle();
             Next();
         }
 
@@ -465,7 +482,7 @@ namespace RomanWallpaper
             settings.Tones = toneBoxes.Where(c => c.Checked).Select(c => (string)c.Tag).ToList();
             SaveSettings();
             Restyle();
-            int n = catalog.Count(x => Engine.Allowed(x, settings));
+            int n = catalog.Count(Usable);
             SetStatus(n == 0 ? L.T("No pictures match these colours and tones. Tick at least one more.") : Summary());
             refit.Stop(); refit.Start();
         }

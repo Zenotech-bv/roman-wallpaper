@@ -24,6 +24,7 @@ Uninstall from Settings → Apps. That removes all of the above. Cached images s
 - **Tones to show**: each picture is also classed as *pastel shades* (light, soft colour), *bright colours* (strong, vivid colour) or *deep & muted* (dark or greyish), judged on the crop that goes on screen. A picture is shown only when both its colour and its tone are ticked
 - Click a picture to put it in or take it out of rotation: a blue border means it's in. Dimmed pictures are hidden by your colour or tone choices
 - Right-click a picture to show it now on a monitor of your choice
+- Pictures are never enlarged: each is used only where it has at least the native pixels of the screen it covers, or of all screens together when spanning. Pictures too small for your screens are dimmed
 - Changing colours, tones or the rotation swaps any wallpaper that no longer matches
 - **Span one picture across all monitors**: one image cropped (never stretched) across every screen, placed by their real arrangement and scaling, like windows onto the same sky
 - **Language**: English, Nederlands, Français, Deutsch, Español, Italiano, Português, Polski, 日本語 or 中文（简体）, or *Same as Windows*. The desktop menu follows it too; NASA's titles and captions stay in English
